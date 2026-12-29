@@ -1,5 +1,8 @@
 name: VisualGram Exteria stock ARM64
 on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/stock-arm64.yml]
   workflow_dispatch:
     inputs:
       mode:
@@ -24,21 +27,26 @@ concurrency:
 jobs:
   native:
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.repository == 'Webdesign-ps/VisualGram-Exteria' &&
       github.repository_id == '1516301486' &&
       github.repository_owner_id == '314584898' &&
       github.actor_id == '314584898' && github.event.sender.id == 314584898 &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
-      inputs.source_sha == github.sha
+      (
+        (github.event_name == 'workflow_dispatch' && inputs.source_sha == github.sha) ||
+        (github.event_name == 'push' && github.event.before == 'e80a9ac179e734cf72298575561d1fcec8fd8caa' &&
+         github.event.head_commit.id == github.sha &&
+         github.event.created == false && github.event.deleted == false && github.event.forced == false)
+      )
     runs-on: xcode-27
     timeout-minutes: 55
     defaults:
       run:
         shell: bash
     env:
-      MODE: ${{ inputs.mode }}
-      EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+      MODE: ${{ github.event_name == 'push' && 'package' || inputs.mode }}
+      EXPECTED_SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
+      EXACT_PUSH_PARENT: 'e80a9ac179e734cf72298575561d1fcec8fd8caa'
     steps:
       - name: Check out exact reviewed source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -46,12 +54,16 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           submodules: false
-          fetch-depth: 1
+          fetch-depth: 2
       - name: Establish runner and immutable fingerprints
         id: identity
         run: |
           set -euo pipefail
           [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SOURCE_SHA" == "$(git rev-parse HEAD)" ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $EXACT_PUSH_PARENT" ]]
+            [[ "$(git diff --name-status --no-renames "$EXACT_PUSH_PARENT" HEAD)" == $'M\t.github/workflows/stock-arm64.yml' ]]
+          fi
           [[ "$(uname -sm)" == "Darwin arm64" ]]
           test "$(xcodebuild -version | head -1)" = "Xcode 27.1"
           work="$RUNNER_TEMP/exteria-private-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -95,7 +107,7 @@ jobs:
           key: ${{ steps.public-cache.outputs.cache-primary-key }}
       - name: Native smoke with dummy credentials only
         id: smoke
-        if: steps.deps.outputs.result == 'success' && inputs.mode == 'smoke'
+        if: steps.deps.outputs.result == 'success' && env.MODE == 'smoke'
         run: |
           set -uo pipefail
           work="${{ steps.identity.outputs.work }}"
@@ -106,7 +118,7 @@ jobs:
           fi
       - name: Package the exact audited native source
         id: release
-        if: steps.deps.outputs.result == 'success' && inputs.mode == 'package'
+        if: steps.deps.outputs.result == 'success' && env.MODE == 'package'
         env:
           VISUALGRAM_AUDITED_SOURCE_SHA: ${{ steps.fork.outputs.commit }}
           EXTERIA_API_ID: ${{ secrets.EXTERIA_API_ID }}

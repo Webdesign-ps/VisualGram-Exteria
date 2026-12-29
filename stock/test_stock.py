@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from zipfile import ZipFile, ZipInfo
 
-from ipa import EXECUTABLE, IOS_TARGET, MIN_IOS, PREFIX, STOCK_BUNDLE_ID, InvalidIPA, check_macho, stock_plist, verify
+from ipa import EXECUTABLE, IOS_TARGET, MIN_IOS, PREFIX, STOCK_BUNDLE_ID, STOCK_MARKETING_VERSION, STOCK_BUILD_VERSION, InvalidIPA, check_macho, stock_plist, verify
 from prepare import profile, codec_script
 
 UPSTREAM = Path(os.environ.get("VISUALGRAM_SOURCE_FIXTURE", Path(__file__).resolve().parents[2] / "upstream"))
@@ -47,6 +47,10 @@ class StockBuildTests(unittest.TestCase):
     def test_stock_manifest_never_claims_permission(self):
         p = stock_plist((UPSTREAM / "packaging/Info.plist").read_bytes())
         self.assertEqual(p["CFBundleIdentifier"], STOCK_BUNDLE_ID)
+        self.assertEqual(p["CFBundleShortVersionString"], STOCK_MARKETING_VERSION)
+        self.assertEqual(p["CFBundleVersion"], STOCK_BUILD_VERSION)
+        self.assertEqual(STOCK_MARKETING_VERSION, "3.9.0")
+        self.assertEqual(STOCK_BUILD_VERSION, "3.9.6")
         self.assertEqual(p["MinimumOSVersion"], IOS_TARGET)
         self.assertEqual(p["UIBackgroundModes"], ["audio"])
         self.assertEqual(p["UIRequiredDeviceCapabilities"], ["arm64"])
@@ -101,6 +105,14 @@ class StockBuildTests(unittest.TestCase):
                           "Frameworks/Unknown.dylib", "python/stdlib.py", "credentials.env", "exteria_credentials.h"):
                 path = Path(tmp) / "structural-fixture.zip"
                 self.fixture(path, extra)
+                with self.assertRaises(InvalidIPA):
+                    verify(path, quiet=True)
+
+    def test_deny_stale_build_or_changed_service_version(self):
+        with TemporaryDirectory() as tmp:
+            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.6")):
+                path = Path(tmp) / (field + ".ipa")
+                self.fixture(path, manifest={field:value})
                 with self.assertRaises(InvalidIPA):
                     verify(path, quiet=True)
 

@@ -13,10 +13,10 @@ import sys
 import tarfile
 import zipfile
 
-from ipa import PREFIX, EXECUTABLE, verify
+from ipa import PREFIX, EXECUTABLE, STOCK_MARKETING_VERSION, STOCK_BUILD_VERSION, verify
 
 REPO = "Webdesign-ps/VisualGram-Exteria"
-FORK = "1977587f165be4607e8982fc279437b4d83c2791"
+FORK = "79f0319884001a4f247e719055194ac2cf569605"
 RECIPIENT = "70daefe181aa732e3a1b868891b6228f2216426e83d3db6f466a4d700f59d317"
 SDK = 0x001A0500
 
@@ -71,7 +71,8 @@ def envelope(age: Path, work: Path, dest: Path, result: str, stage: str, ident: 
     # Nothing is drawn from an arbitrary path or provider-controlled build ID.
     ipa = work / "cache" / "VisualGram-Exteria.ipa"
     diagnostic = work / "full-private-build.log"
-    private = dict(ident, fork_commit=FORK, expected_sdk="26.5", result=result, stage=stage)
+    private = dict(ident, fork_commit=FORK, expected_sdk="26.5", expected_marketing_version=STOCK_MARKETING_VERSION,
+                   expected_build_version=STOCK_BUILD_VERSION, result=result, stage=stage)
     if result == "success":
         private.update(ipa_sha256=require_sdk(ipa))
     tfile = work / "delivery.tar"

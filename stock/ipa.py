@@ -22,6 +22,10 @@ EXECUTABLE = "Exteria"
 MIN_IOS = int(IOS_TARGET.split(".")[0]) << 16
 MAX_IPA = 128 * 1024 * 1024
 URL_SCHEME = "visualgramexteria"
+# Keep the original Telegram-service-facing app version. LarpGram uses its
+# own unique installed build number for UI and legitimate signer updates.
+STOCK_MARKETING_VERSION = "3.9.0"
+STOCK_BUILD_VERSION = "3.9.6"
 
 class InvalidIPA(ValueError):
     pass
@@ -46,7 +50,9 @@ def stock_plist(raw: bytes) -> dict:
     ]
     for key in ("CFBundleDocumentTypes", "LSApplicationQueriesSchemes", "SBAppTags"):
         result.pop(key, None)
-    result["CFBundleShortVersionString"] = result["CFBundleShortVersionString"].split("-")[0]
+    require(result["CFBundleShortVersionString"].split("-")[0] == STOCK_MARKETING_VERSION, "unexpected upstream marketing version")
+    result["CFBundleShortVersionString"] = STOCK_MARKETING_VERSION
+    result["CFBundleVersion"] = STOCK_BUILD_VERSION
     return result
 
 def check_macho(data: bytes) -> None:
@@ -119,6 +125,7 @@ def verify(ipa: Path, quiet: bool = False) -> str:
         info = plistlib.loads(z.read(PREFIX + "Info.plist"))
         require(info.get("CFBundleIdentifier") == STOCK_BUNDLE_ID and info.get("CFBundleExecutable") == EXECUTABLE
                 and info.get("CFBundleDisplayName") == "LarpGram" and info.get("CFBundleName") == "LarpGram"
+                and info.get("CFBundleShortVersionString") == STOCK_MARKETING_VERSION and info.get("CFBundleVersion") == STOCK_BUILD_VERSION
                 and info.get("MinimumOSVersion") == IOS_TARGET and info.get("UIRequiredDeviceCapabilities") == ["arm64"],
                 "bad stock app metadata")
         require(info.get("UIFileSharingEnabled") is False and info.get("UIBackgroundModes") == ["audio"] and

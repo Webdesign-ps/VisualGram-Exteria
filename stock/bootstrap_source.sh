@@ -1,36 +1,52 @@
 #!/usr/bin/env bash
-# Clone exact reviewed upstream and apply the reproducible downstream delta.
+# Reconstruct the exact audited v5 baseline, then the exact reviewed run6 delta.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
 dest="${1:?pass a new, empty destination}"
 test ! -e "$dest"
-read -r upstream tree fork patchhash < <(python3 - "$base" <<'PY'
+read -r upstream base_tree base_fork base_hash delta_hash tree fork < <(python3 - "$base" <<'PY'
 import hashlib,json,re,sys
 from pathlib import Path
-s=Path(sys.argv[1])
-lock=json.loads((s/"source-lock.json").read_bytes())
+s=Path(sys.argv[1]); lock=json.loads((s/"source-lock.json").read_bytes())
 assert lock["upstream"]=="https://github.com/sqmrak/exteria.git"
 assert lock["upstream_commit"]=="1b6dd2565ca322dbe0174851c464d706d092eb86"
+assert lock["base_fork_commit"]=="1977587f165be4607e8982fc279437b4d83c2791"
+assert lock["base_source_tree"]=="720a37cdef5840e1130dedb75a8fd02cee096377"
+assert lock["patch_sha256"]==lock["base_patch_sha256"]=="41decf6e9722ba0f355a5129ab66460df8fce8eeb9891d0ad1cf65b16b6053ed"
+assert lock["larpgram_marketing_version"]=="3.9.0" and lock["larpgram_build_version"]=="3.9.6"
 for k in ("source_tree","fork_commit"):
     assert re.fullmatch("[a-f0-9]{40}",lock[k])
-assert hashlib.sha256((s/"exteria-visualgram.patch").read_bytes()).hexdigest()==lock["patch_sha256"]
-print(lock["upstream_commit"],lock["source_tree"],lock["fork_commit"],lock["patch_sha256"])
+assert re.fullmatch("[a-f0-9]{64}",lock["run6_patch_sha256"])
+assert hashlib.sha256((s/"exteria-visualgram.patch").read_bytes()).hexdigest()==lock["base_patch_sha256"]
+assert hashlib.sha256((s/"larpgram-run6.patch").read_bytes()).hexdigest()==lock["run6_patch_sha256"]
+print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
-test -n "$patchhash"
+test -n "$base_hash" && test -n "$delta_hash"
 git -c core.hooksPath=/dev/null init -q "$dest"
 git -C "$dest" remote add origin https://github.com/sqmrak/exteria.git
 git -C "$dest" -c core.hooksPath=/dev/null fetch --no-tags --depth 1 origin "$upstream"
 git -C "$dest" -c core.hooksPath=/dev/null checkout --detach "$upstream"
+# Replay v5 exactly and prove its original reproducible tree+commit before any
+# incremental change is allowed. Both checked patch blobs are source only.
 git -C "$dest" apply --index --check "$base/exteria-visualgram.patch"
 git -C "$dest" apply --index "$base/exteria-visualgram.patch"
-test "$(git -C "$dest" write-tree)" = "$tree"
+test "$(git -C "$dest" write-tree)" = "$base_tree"
 export GIT_AUTHOR_NAME='VisualGram Build' GIT_COMMITTER_NAME='VisualGram Build'
 export GIT_AUTHOR_EMAIL='build@visualgram.invalid' GIT_COMMITTER_EMAIL='build@visualgram.invalid'
 export GIT_AUTHOR_DATE='2026-12-29T00:00:00+00:00' GIT_COMMITTER_DATE='2026-12-29T00:00:00+00:00'
+actual_base="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$base_tree" -p "$upstream")"
+test "$actual_base" = "$base_fork"
+git -C "$dest" update-ref --no-deref HEAD "$actual_base" "$upstream"
+test -z "$(git -C "$dest" status --porcelain)"
+# Delta is applied only against that verified clean baseline. Binary resource
+# changes are checked by Git and the final tree/commit, not trusted by filename.
+git -C "$dest" apply --index --check "$base/larpgram-run6.patch"
+git -C "$dest" apply --index "$base/larpgram-run6.patch"
+test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
-git -C "$dest" update-ref --no-deref HEAD "$actual" "$upstream"
+git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified fork source $actual"
+echo "Verified baseline $actual_base and run6 fork source $actual"

@@ -34,19 +34,20 @@ jobs:
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
       (
         (github.event_name == 'workflow_dispatch' && inputs.source_sha == github.sha) ||
-        (github.event_name == 'push' && github.event.before == 'e80a9ac179e734cf72298575561d1fcec8fd8caa' &&
+        (github.event_name == 'push' && github.event.before == '5a2d416040c08960ee92e14863b2029925622eac' &&
          github.event.head_commit.id == github.sha &&
          github.event.created == false && github.event.deleted == false && github.event.forced == false)
       )
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 55
     defaults:
       run:
         shell: bash
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       MODE: ${{ github.event_name == 'push' && 'package' || inputs.mode }}
       EXPECTED_SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
-      EXACT_PUSH_PARENT: 'e80a9ac179e734cf72298575561d1fcec8fd8caa'
+      EXACT_PUSH_PARENT: '5a2d416040c08960ee92e14863b2029925622eac'
     steps:
       - name: Check out exact reviewed source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -65,7 +66,9 @@ jobs:
             [[ "$(git diff --name-status --no-renames "$EXACT_PUSH_PARENT" HEAD)" == $'M\t.github/workflows/stock-arm64.yml' ]]
           fi
           [[ "$(uname -sm)" == "Darwin arm64" ]]
-          test "$(xcodebuild -version | head -1)" = "Xcode 27.1"
+          test -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
+          test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "26.5"
           work="$RUNNER_TEMP/exteria-private-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -m 0700 "$work"
           printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"

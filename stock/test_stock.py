@@ -87,7 +87,7 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(p["CFBundleShortVersionString"], STOCK_MARKETING_VERSION)
         self.assertEqual(p["CFBundleVersion"], STOCK_BUILD_VERSION)
         self.assertEqual(STOCK_MARKETING_VERSION, "3.9.0")
-        self.assertEqual(STOCK_BUILD_VERSION, "3.9.8")
+        self.assertEqual(STOCK_BUILD_VERSION, "3.9.9")
         self.assertEqual(p["MinimumOSVersion"], IOS_TARGET)
         self.assertEqual(p["UIBackgroundModes"], ["audio"])
         self.assertEqual(p["UIRequiredDeviceCapabilities"], ["arm64"])
@@ -147,7 +147,7 @@ class StockBuildTests(unittest.TestCase):
 
     def test_deny_stale_build_or_changed_service_version(self):
         with TemporaryDirectory() as tmp:
-            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.8")):
+            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.9")):
                 path = Path(tmp) / (field + ".ipa")
                 self.fixture(path, manifest={field:value})
                 with self.assertRaises(InvalidIPA):

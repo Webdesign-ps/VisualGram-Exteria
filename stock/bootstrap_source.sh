@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconstruct the exact audited v5 baseline, then the reviewed V6, V7, and V8 deltas.
+# Reconstruct the exact audited v5 baseline, then the reviewed V6, V7, V8, and V9 deltas.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
@@ -14,7 +14,7 @@ assert lock["upstream_commit"]=="1b6dd2565ca322dbe0174851c464d706d092eb86"
 assert lock["base_fork_commit"]=="1977587f165be4607e8982fc279437b4d83c2791"
 assert lock["base_source_tree"]=="720a37cdef5840e1130dedb75a8fd02cee096377"
 assert lock["patch_sha256"]==lock["base_patch_sha256"]=="41decf6e9722ba0f355a5129ab66460df8fce8eeb9891d0ad1cf65b16b6053ed"
-assert lock["larpgram_marketing_version"]=="3.9.0" and lock["larpgram_build_version"]=="3.9.8"
+assert lock["larpgram_marketing_version"]=="3.9.0" and lock["larpgram_build_version"]=="3.9.9"
 for k in ("source_tree","fork_commit"):
     assert re.fullmatch("[a-f0-9]{40}",lock[k])
 assert re.fullmatch("[a-f0-9]{64}",lock["run6_patch_sha256"])
@@ -26,6 +26,9 @@ assert hashlib.sha256((s/"larpgram-run7.patch").read_bytes()).hexdigest()==lock[
 assert lock["run7_fork_commit"]=="5e563a01e2fb12bf83dc076ff9c74158976765c2"
 assert lock["run7_source_tree"]=="f9c9aa620935ce656688f8a6be79591292f3137b"
 assert hashlib.sha256((s/"larpgram-run8.patch").read_bytes()).hexdigest()==lock["run8_patch_sha256"]
+assert lock["run8_fork_commit"]=="0626b38185bf679022f1bf1b1c91f97cf28bcb00"
+assert lock["run8_source_tree"]=="b2d676d6536a6639cf963ad95b5cdbfa898a4a4c"
+assert hashlib.sha256((s/"larpgram-run9.patch").read_bytes()).hexdigest()==lock["run9_patch_sha256"]
 print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
@@ -62,9 +65,15 @@ v7_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.g
 test "$v7_commit" = 5e563a01e2fb12bf83dc076ff9c74158976765c2
 git -C "$dest" apply --index --check "$base/larpgram-run8.patch"
 git -C "$dest" apply --index "$base/larpgram-run8.patch"
+v8_tree="$(git -C "$dest" write-tree)"
+test "$v8_tree" = b2d676d6536a6639cf963ad95b5cdbfa898a4a4c
+v8_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$v8_tree" -p "$upstream")"
+test "$v8_commit" = 0626b38185bf679022f1bf1b1c91f97cf28bcb00
+git -C "$dest" apply --index --check "$base/larpgram-run9.patch"
+git -C "$dest" apply --index "$base/larpgram-run9.patch"
 test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
 git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 fork source $actual"
+echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 fork source $actual"

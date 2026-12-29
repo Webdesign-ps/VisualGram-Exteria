@@ -25,7 +25,7 @@ URL_SCHEME = "visualgramexteria"
 # Keep the original Telegram-service-facing app version. LarpGram uses its
 # own unique installed build number for UI and legitimate signer updates.
 STOCK_MARKETING_VERSION = "3.9.0"
-STOCK_BUILD_VERSION = "3.9.8"
+STOCK_BUILD_VERSION = "3.9.9"
 
 class InvalidIPA(ValueError):
     pass

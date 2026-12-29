@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconstruct the exact audited v5 baseline, then the reviewed V6, V7, V8, V9, and V10 deltas.
+# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V11 deltas.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
@@ -32,8 +32,11 @@ assert hashlib.sha256((s/"larpgram-run9.patch").read_bytes()).hexdigest()==lock[
 assert lock["run9_source_tree"]=="30252797f556954239c5a9c0213d220525b48250"
 assert lock["run9_fork_commit"]=="0d7303c59649b3629c82fb06e21275d43490748b"
 assert hashlib.sha256((s/"larpgram-run10.patch").read_bytes()).hexdigest()==lock["run10_patch_sha256"]
-assert lock["run10_source_tree"]==lock["source_tree"]
-assert lock["run10_fork_commit"]==lock["fork_commit"]
+assert lock["run10_source_tree"]=="7f4379562e67164d739827765d031e4664c35626"
+assert lock["run10_fork_commit"]=="15e96d59d81721b80a92746f8e5d6ca216b179b0"
+assert hashlib.sha256((s/"larpgram-run11.patch").read_bytes()).hexdigest()==lock["run11_patch_sha256"]
+assert lock["run11_source_tree"]==lock["source_tree"]
+assert lock["run11_fork_commit"]==lock["fork_commit"]
 print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
@@ -82,9 +85,15 @@ v9_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.g
 test "$v9_commit" = 0d7303c59649b3629c82fb06e21275d43490748b
 git -C "$dest" apply --index --check "$base/larpgram-run10.patch"
 git -C "$dest" apply --index "$base/larpgram-run10.patch"
+v10_tree="$(git -C "$dest" write-tree)"
+test "$v10_tree" = 7f4379562e67164d739827765d031e4664c35626
+v10_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$v10_tree" -p "$upstream")"
+test "$v10_commit" = 15e96d59d81721b80a92746f8e5d6ca216b179b0
+git -C "$dest" apply --index --check "$base/larpgram-run11.patch"
+git -C "$dest" apply --index "$base/larpgram-run11.patch"
 test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
 git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 fork source $actual"
+echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 fork source $actual"

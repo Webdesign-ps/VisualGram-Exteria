@@ -1,0 +1,13 @@
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index 9f5c33b..aa5f19f 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -745,7 +745,7 @@ UIImage *LarpGramDiamond(CGFloat side) {
+             return;
+         }
+         [again rebuild];
+-    }];
++    });
+ }
+ 
+ /* buy a fake collectible with fake Gram; its artwork is copied from the catalog gift on this device */

@@ -24,23 +24,25 @@ def test_header(*, platform=2, min_os=MIN_IOS, cpu=0x0100000C, with_sign=True):
 class StockBuildTests(unittest.TestCase):
     def test_local_preview_boundary(self):
         visual = (UPSTREAM / "app/features/settings/exteria_visual_gram.m").read_text(encoding="utf-8")
-        start = visual.index("- (void)saveLocalEvent:")
-        end = visual.index("- (void)replay:", start)
+        start = visual.index("BOOL ExteriaFakeRecordSentGift(")
+        end = visual.index("BOOL ExteriaFakeBuyCollectible", start)
         local = visual[start:end]
-        self.assertIn('state[@"localEvents"]', local)
-        self.assertIn('event[@"peer"] isEqual:@(_previewPeer)', visual)
-        self.assertIn("VGWrite(_session,_account,state)", local)
+        self.assertIn('record[@"peer"] = @(dialog.peerId);', local)
+        self.assertIn('gift.local) return NO; // owned NFTs go through ExteriaFakeSendOwnedNFT', local)
+        self.assertIn("VGWrite(session, account, state)", local)
         for call in ("sendMessage:", "sendGift:", "payments.", "openRealGiftCatalog",
                      "loadGramWallet:", "NSURLSession", "performSelector:", "insertMessage:"):
             self.assertNotIn(call, local)
+        self.assertIn('state[@"localEvents"]', visual)
+        self.assertIn("VGModeEnabled", visual)
         profile = (UPSTREAM / "app/features/profile/exteria_profile_details.m").read_text(encoding="utf-8")
         self.assertNotIn("LarpLocalBalance(", profile)
         real_profile = (UPSTREAM / "app/features/chats/exteria_profile_controller.m").read_text(encoding="utf-8")
         self.assertNotIn("LarpGiftStrip(", real_profile)
         chat = (UPSTREAM / "app/features/chats/exteria_chat_controller.m").read_text(encoding="utf-8")
         self.assertIn("case ExteriaAttachGift: [self openRealGiftCatalog]", chat)
-        self.assertIn("ExteriaAttachDemo", chat)
-        self.assertIn("VGModeEnabled", local)
+        self.assertNotIn("ExteriaAttachDemo", chat)
+        self.assertNotIn("LarpOffersChatDemo", chat)
         settings = (UPSTREAM / "app/features/chats/exteria_settings_controller.m").read_text(encoding="utf-8")
         self.assertIn("LarpShowRealWallet", settings)
 

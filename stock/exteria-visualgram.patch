@@ -1017,10 +1017,10 @@ index 0000000000000000000000000000000000000000..11baa0196708e5e7b69920553d52aa64
 +@end
 diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be5bac89b8
+index 0000000000000000000000000000000000000000..e8878889af5d4762b75986057c35e2779109a326
 --- /dev/null
 +++ b/app/features/settings/exteria_visual_gram.m
-@@ -0,0 +1,1115 @@
+@@ -0,0 +1,1205 @@
 +#import "exteria_visual_gram.h"
 +#import "exteria_visual_gift_source.h"
 +#import "exteria_gift_backdrop_view.h"
@@ -1032,6 +1032,7 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +#import "exteria_alert.h"
 +#import "exteria_sheet.h"
 +#import "exteria_theme.h"
++#import "exteria_wallpaper.h"
 +#import "exteria_language.h"
 +#import "exteria_weak_reference.h"
 +#import <QuartzCore/QuartzCore.h>
@@ -1348,6 +1349,10 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +    NSDictionary *next = own ? VGRead(session, displayedUserId) : nil;
 +    _own=own; self.hidden = !(own && _active);
 +    self.backgroundColor = ExteriaColorCard();
++    exteria_larp_style style;
++    BOOL styled=own && ExteriaLarpStyleCurrent(&style) && style.has_accent;
++    self.layer.borderWidth=styled ? 1.5 : 0;
++    self.layer.borderColor=styled ? ExteriaColorOfRGB(style.accent).CGColor : NULL;
 +    _heading.textColor = _identityLine.textColor = ExteriaColorTitle();
 +    _subline.textColor = _balanceMark.textColor = _giftMark.textColor = _emptyText.textColor = ExteriaColorSecondary();
 +    for (NSUInteger i = 0; i < 3; ++i) { _balanceNames[i].textColor = ExteriaColorSecondary(); _balanceValues[i].textColor = ExteriaColorAccent(); }
@@ -1906,7 +1911,61 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +- (void)dealloc { _picker.delegate = nil; [_picker release]; [_pick release]; [super dealloc]; }
 +@end
 +
-+@interface ExteriaVisualGramController () {
++/* Only validated color data reaches this screen. Preview is independent of
++   account, chat, gift and purchase state; applying is always a separate tap. */
++@interface VGStyleSwatch : UIView {
++    CAGradientLayer *_gradient;
++    UILabel *_sample;
++    UIView *_accent;
++}
++- (id)initWithStyle:(exteria_larp_style)style;
++@end
++@implementation VGStyleSwatch
++- (id)initWithStyle:(exteria_larp_style)style {
++    self=[super initWithFrame:CGRectZero]; if (!self) return nil;
++    self.layer.cornerRadius=16; self.layer.masksToBounds=YES;
++    _gradient=[[CAGradientLayer layer] retain];
++    _gradient.colors=@[(id)ExteriaColorOfRGB(style.background).CGColor,(id)ExteriaColorOfRGB(style.background_bottom).CGColor];
++    _gradient.startPoint=CGPointMake(.5,0); _gradient.endPoint=CGPointMake(.5,1); [self.layer addSublayer:_gradient];
++    _sample=[[UILabel alloc] initWithFrame:CGRectZero]; _sample.font=ExteriaFontSemibold(13); _sample.textAlignment=ExteriaTextAlignmentCenter;
++    _sample.textColor=ExteriaColorTitle(); _sample.backgroundColor=ExteriaColorCard(); _sample.layer.cornerRadius=10; _sample.layer.masksToBounds=YES;
++    _sample.adjustsFontSizeToFitWidth=YES; _sample.text=VGT(@"Local background preview",@"Перегляд локального фону"); [self addSubview:_sample];
++    if (style.has_accent) { _accent=[[UIView alloc] initWithFrame:CGRectZero]; _accent.backgroundColor=ExteriaColorOfRGB(style.accent); _accent.layer.cornerRadius=5; [self addSubview:_accent]; }
++    return self;
++}
++- (void)layoutSubviews {
++    [super layoutSubviews]; _gradient.frame=self.bounds; CGFloat w=CGRectGetWidth(self.bounds), h=CGRectGetHeight(self.bounds);
++    _sample.frame=CGRectMake(14,h-57,MAX(0,w-28),35); _accent.frame=CGRectMake(20,h-17,MAX(0,w-40),7);
++}
++- (void)dealloc { [_gradient release]; [_sample release]; [_accent release]; [super dealloc]; }
++@end
++@interface VGStylePreviewPage : ExteriaSettingsPageController {
++    exteria_larp_style _style;
++    ExteriaWeakReference *_weak;
++}
++- (id)initWithStyle:(exteria_larp_style)style;
++@end
++@implementation VGStylePreviewPage
++- (id)initWithStyle:(exteria_larp_style)style {
++    self=[super init]; if (!self) return nil; _style=style;
++    self.pageTitle=VGT(@"Appearance preview",@"Перегляд оформлення"); _weak=[[ExteriaWeakReference referenceTo:self] retain]; return self;
++}
++- (void)viewDidLoad {
++    [super viewDidLoad]; VGStyleSwatch *swatch=[[[VGStyleSwatch alloc] initWithStyle:_style] autorelease];
++    ExteriaWeakReference *weak=_weak;
++    self.sections=@[[ExteriaSettingsSection sectionWithHeader:[NSString stringWithUTF8String:_style.name]
++        footer:VGT(@"Applies to the default chat background on this device; individual chat wallpapers stay as they are. The optional accent decorates LarpGram's local profile panel. No code is run.",@"Змінює типовий фон чатів на цьому пристрої. Індивідуальні фони залишаються. Додатковий акцент оформлює локальну панель LarpGram. Код не виконується.")
++        rows:@[[ExteriaSettingsRow viewRowWithView:swatch height:^CGFloat(CGFloat w){ (void)w; return 174; }],
++        [ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolCheck title:VGT(@"Apply appearance",@"Застосувати оформлення") destructive:NO tap:^{
++            VGStylePreviewPage *me=weak.target; if (!me) return;
++            if (ExteriaLarpStyleApply(&me->_style)) [me.navigationController popViewControllerAnimated:YES];
++            else ExteriaShowNotice(nil,VGT(@"Could not save appearance. Previous appearance is unchanged.",@"Не вдалося зберегти оформлення. Попереднє оформлення не змінено."));
++        }]]]];
++}
++- (void)dealloc { [_weak clear]; [_weak release]; [super dealloc]; }
++@end
++
++@interface ExteriaVisualGramController () <UIDocumentPickerDelegate> {
 +    ExteriaSession *_session;
 +    ExteriaMediaCache *_media;
 +    ExteriaWeakReference *_weak;
@@ -1940,6 +1999,36 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +- (void)editGift:(ExteriaStarGift *)source saved:(NSDictionary *)entry {
 +    VGGiftEditor *page = [[[VGGiftEditor alloc] initWithSession:_session media:_media account:_account source:source entry:entry] autorelease];
 +    if (page) [self.navigationController pushViewController:page animated:YES];
++}
++- (void)importStylePack {
++    if (self.presentedViewController) return;
++    /* UIKit grants the selected file only and copies it into our sandbox. No
++       executable types, broad access, bookmarks or association entitlements. */
++    UIDocumentPickerViewController *picker=[[[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.json"] inMode:UIDocumentPickerModeImport] autorelease];
++    picker.delegate=self; picker.allowsMultipleSelection=NO; [self presentViewController:picker animated:YES completion:nil];
++}
++- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
++    exteria_larp_style style={0}; BOOL valid=urls.count==1 && ExteriaLarpStyleReadURL([urls firstObject],&style);
++    /* Use only the validated value struct, never keep the file URL or handle. */
++    ExteriaWeakReference *weak=_weak;
++    void (^show)(void)=^{
++        ExteriaVisualGramController *me=weak.target; if (!me) return;
++        if (!valid) { ExteriaShowNotice(nil,VGT(@"Invalid .larpgram.json appearance pack. It must contain version 1, a simple name, and #RRGGBB colors only (16 KB maximum). Nothing changed.",@"Некоректний пакет .larpgram.json. Лише версія 1, проста назва й кольори #RRGGBB (макс. 16 КБ). Нічого не змінено.")); return; }
++        VGStylePreviewPage *preview=[[[VGStylePreviewPage alloc] initWithStyle:style] autorelease]; [me.navigationController pushViewController:preview animated:YES];
++    };
++    if (self.presentedViewController==controller) [controller dismissViewControllerAnimated:YES completion:show]; else show();
++}
++- (NSArray *)styleRows {
++    ExteriaWeakReference *weak=_weak; exteria_larp_style style;
++    BOOL active=ExteriaLarpStyleCurrent(&style);
++    NSMutableArray *rows=[NSMutableArray arrayWithObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Active appearance",@"Активне оформлення") value:active?[NSString stringWithUTF8String:style.name]:VGT(@"Default",@"Типове") tap:nil]];
++    [rows addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolDocument title:VGT(@"Import style pack",@"Імпортувати оформлення") destructive:NO tap:^{ [(ExteriaVisualGramController *)weak.target importStylePack]; }]];
++    if (active) [rows addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolTrash title:VGT(@"Remove / restore previous background",@"Видалити / відновити попередній фон") destructive:YES tap:^{
++        ExteriaVisualGramController *me=weak.target; if (!me) return;
++        if (!ExteriaLarpStyleRemove()) ExteriaShowNotice(nil,VGT(@"Removal failed. Appearance is unchanged.",@"Не вдалося видалити. Оформлення не змінено."));
++        [me rebuild];
++    }]];
++    return rows;
 +}
 +- (void)importGift {
 +    if (_loading) return;
@@ -2068,8 +2157,9 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +            [again rebuild];
 +        });
 +    }];
++    ExteriaSettingsSection *styles=[ExteriaSettingsSection sectionWithHeader:VGT(@"Appearance packs",@"Пакети оформлення") footer:VGT(@"Only .larpgram.json color packs from Files are supported. No scripts or executable plugins.",@"Лише пакети кольорів .larpgram.json із Файлів. Без скриптів та виконуваних плагінів.") rows:[self styleRows]];
 +    if (!state) {
-+        self.sections = @[[ExteriaSettingsSection sectionWithHeader:nil footer:VGError() rows:_account > 0 ? @[reset] : @[]]];
++        self.sections = @[styles,[ExteriaSettingsSection sectionWithHeader:nil footer:VGError() rows:_account > 0 ? @[reset] : @[]]];
 +        return;
 +    }
 +    NSArray *gifts = [state objectForKey:@"gifts"];
@@ -2129,7 +2219,7 @@ index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be
 +        [previews addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolLink title:VGT(@"Add by collectible link", @"Додати за посиланням") destructive:NO tap:^{ [(ExteriaVisualGramController *)weak.target importGift]; }]];
 +    }
 +    [previews addObjectsFromArray:[self giftRows:gifts query:nil]];
-+    self.sections = @[ [ExteriaSettingsSection sectionWithHeader:VGT(@"Add local gifts", @"Додати локальні подарунки") footer:_loading ? VGT(@"Loading Telegram gift…", @"Завантаження подарунка Telegram…") : VGNotice() rows:previews],
++    self.sections = @[ styles,[ExteriaSettingsSection sectionWithHeader:VGT(@"Add local gifts", @"Додати локальні подарунки") footer:_loading ? VGT(@"Loading Telegram gift…", @"Завантаження подарунка Telegram…") : VGNotice() rows:previews],
 +        [ExteriaSettingsSection sectionWithHeader:VGT(@"Profile preview", @"Перегляд профілю") footer:VGNotice() rows:showcase],
 +        [ExteriaSettingsSection sectionWithHeader:VGT(@"Local balances (not spendable)", @"Локальні баланси (не для оплати)") footer:nil rows:wallet],
 +        [ExteriaSettingsSection sectionWithHeader:VGT(@"Local appearance", @"Локальне оформлення") footer:nil rows:profile],
@@ -6745,6 +6835,230 @@ index 03eaca2fa9ca8190cec691297f615af3b50d83e4..68e52c999cf048e9691b1c7501a90cb2
  }
  NSString *ExteriaTeamUsername(long long userId) {
      const exteria_team_member *member = exteria_team_member_for_id(userId);
+diff --git a/app/ui/shared/exteria_wallpaper.h b/app/ui/shared/exteria_wallpaper.h
+index 5366e8fb1a9f712975586516d01f56e22feb0896..f31022e7c1379b5852c0f1b115c6a8dc5dd6a752 100644
+--- a/app/ui/shared/exteria_wallpaper.h
++++ b/app/ui/shared/exteria_wallpaper.h
+@@ -1,5 +1,13 @@
+ #import <UIKit/UIKit.h>
+ 
++#include "exteria_larp_style.h"
++/* Local declarative appearance overlay. Import reads the selected file only;
++   Apply and Remove use an independent protected file, not original wallpaper prefs. */
++BOOL ExteriaLarpStyleReadURL(NSURL *url, exteria_larp_style *style);
++BOOL ExteriaLarpStyleCurrent(exteria_larp_style *style);
++BOOL ExteriaLarpStyleApply(const exteria_larp_style *style);
++BOOL ExteriaLarpStyleRemove(void);
++
+ /* sets view up as the wallpaper of a chat for the day or the night: the picture of the modern style, or the linen
+    tile of the classic one */
+ void ExteriaApplyChatWallpaper(UIImageView *view, BOOL dark);
+diff --git a/app/ui/shared/exteria_wallpaper.m b/app/ui/shared/exteria_wallpaper.m
+index b80d44059b158ca1acb8e5567108e085dd51e9bd..fdab814843f86b031fc8a8a77cb1261e5beaf42c 100644
+--- a/app/ui/shared/exteria_wallpaper.m
++++ b/app/ui/shared/exteria_wallpaper.m
+@@ -2,6 +2,10 @@
+ 
+ #include <math.h>
+ #include <string.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #import "exteria_platform.h"
+ #import "exteria_chat_settings.h"
+@@ -13,6 +17,82 @@
+ 
+ NSString *const ExteriaWallpaperDidChangeNotification = @"ExteriaWallpaperDidChange";
+ 
++/* The imported pack is inert data, independent of chat/account storage. No file,
++   URL, selector or executable content is accepted as a value. */
++static BOOL ExteriaLarpReadPath(NSString *path, exteria_larp_style *style) {
++    const char *file=[path fileSystemRepresentation]; if (!file || !style) return NO;
++    int fd=open(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC); if (fd<0) return NO;
++    struct stat st; uint8_t buffer[EXTERIA_LARP_STYLE_MAX_BYTES+1]; size_t length=0;
++    BOOL ok=fstat(fd,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=EXTERIA_LARP_STYLE_MAX_BYTES;
++    while (ok && length<sizeof(buffer)) {
++        ssize_t n=read(fd,buffer+length,sizeof(buffer)-length);
++        if (n<0 && errno==EINTR) continue;
++        if (n<0) { ok=NO; break; }
++        if (!n) break;
++        length+=(size_t)n;
++    }
++    struct stat after;
++    ok=ok && length==(size_t)st.st_size && fstat(fd,&after)==0 && S_ISREG(after.st_mode) && after.st_size==st.st_size && after.st_mtime==st.st_mtime;
++    close(fd);
++    return ok && exteria_larp_style_parse(buffer,length,style);
++}
++BOOL ExteriaLarpStyleReadURL(NSURL *url, exteria_larp_style *style) {
++    if (!url.isFileURL || ![[url.lastPathComponent lowercaseString] hasSuffix:@".larpgram.json"]) return NO;
++    BOOL scope=[url startAccessingSecurityScopedResource]; BOOL ok=NO;
++    @try { ok=ExteriaLarpReadPath(url.path,style); }
++    @finally { if (scope) [url stopAccessingSecurityScopedResource]; }
++    return ok;
++}
++static NSObject *ExteriaLarpStyleLock(void) {
++    static NSObject *lock; static dispatch_once_t once;
++    dispatch_once(&once,^{ lock=[[NSObject alloc] init]; }); return lock;
++}
++static NSString *ExteriaLarpStylePath(void) {
++    NSString *root=[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES) firstObject];
++    return root.length ? [[root stringByAppendingPathComponent:@"LarpGramStyle"] stringByAppendingPathComponent:@"active.larpgram.json"] : nil;
++}
++static BOOL ExteriaLarpStyleLoaded, ExteriaLarpStyleActive;
++static exteria_larp_style ExteriaLarpStoredStyle;
++BOOL ExteriaLarpStyleCurrent(exteria_larp_style *style) {
++    @synchronized(ExteriaLarpStyleLock()) {
++        if (!ExteriaLarpStyleLoaded) {
++            ExteriaLarpStyleActive=ExteriaLarpReadPath(ExteriaLarpStylePath(),&ExteriaLarpStoredStyle);
++            ExteriaLarpStyleLoaded=YES;
++        }
++        if (style && ExteriaLarpStyleActive) *style=ExteriaLarpStoredStyle;
++        return ExteriaLarpStyleActive;
++    }
++}
++BOOL ExteriaLarpStyleApply(const exteria_larp_style *style) {
++    char encoded[EXTERIA_LARP_STYLE_CANONICAL_MAX]; size_t length=exteria_larp_style_encode(style,encoded,sizeof(encoded));
++    exteria_larp_style canonical;
++    if (!length || !exteria_larp_style_parse((const uint8_t *)encoded,length,&canonical)) return NO;
++    @synchronized(ExteriaLarpStyleLock()) {
++        NSString *path=ExteriaLarpStylePath(); if (!path) return NO;
++        NSString *directory=[path stringByDeletingLastPathComponent]; NSFileManager *fm=[NSFileManager defaultManager];
++        if (![fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:NULL] ||
++            ![[NSURL fileURLWithPath:directory isDirectory:YES] setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL]) return NO;
++        NSData *data=[NSData dataWithBytes:encoded length:length];
++        if (![data writeToFile:path options:NSDataWritingAtomic|NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL]) return NO;
++        ExteriaLarpStoredStyle=canonical; ExteriaLarpStyleLoaded=ExteriaLarpStyleActive=YES;
++    }
++    [[NSNotificationCenter defaultCenter] postNotificationName:ExteriaWallpaperDidChangeNotification object:nil]; return YES;
++}
++BOOL ExteriaLarpStyleRemove(void) {
++    @synchronized(ExteriaLarpStyleLock()) {
++        NSString *path=ExteriaLarpStylePath(); if (!path) return NO;
++        const char *file=[path fileSystemRepresentation]; if (!file) return NO;
++        if (unlink(file)!=0 && errno!=ENOENT) return NO;
++        ExteriaLarpStyleLoaded=YES; ExteriaLarpStyleActive=NO; memset(&ExteriaLarpStoredStyle,0,sizeof(ExteriaLarpStoredStyle));
++    }
++    [[NSNotificationCenter defaultCenter] postNotificationName:ExteriaWallpaperDidChangeNotification object:nil]; return YES;
++}
++static BOOL ExteriaLarpWallpaper(ExteriaWallpaperSetting *setting) {
++    exteria_larp_style style; if (!ExteriaLarpStyleCurrent(&style)) return NO;
++    memset(setting,0,sizeof(*setting)); setting->kind=ExteriaWallpaperColors;
++    setting->top=style.background; setting->bottom=style.background_bottom; setting->angle=90; return YES;
++}
++
+ static NSString *const ExteriaWallpaperKindKey = @"exteria.wallpaper.kind";
+ static NSString *const ExteriaWallpaperTopKey = @"exteria.wallpaper.top";
+ static NSString *const ExteriaWallpaperBottomKey = @"exteria.wallpaper.bottom";
+@@ -433,7 +513,8 @@ static UIImage *ExteriaShownWallpaper(void) {
+                 }
+             }];
+         }
+-        ExteriaWallpaperSetting setting = ExteriaWallpaperStored();
++        ExteriaWallpaperSetting setting;
++        if (!ExteriaLarpWallpaper(&setting)) setting=ExteriaWallpaperStored();
+         if (setting.kind == ExteriaWallpaperStandard) return nil;
+         if (!cached || cachedRevision != ExteriaThemeRevision() || memcmp(&setting, &cachedSetting, sizeof(setting)) != 0) {
+             [cached release];
+@@ -507,6 +588,7 @@ void ExteriaApplyChatWallpaperSizedForChat(UIImageView *view, BOOL dark, CGSize
+     BOOL classic = ExteriaThemeIsClassic();
+     ExteriaApplyWallpaperStyle(view, classic, dark);
+     ExteriaWallpaperSetting setting = ExteriaWallpaperStoredForChat(peerKind, peerId);
++    if (!ExteriaWallpaperChatHasOwn(peerKind,peerId)) (void)ExteriaLarpWallpaper(&setting);
+     /* a preview a few hundred points wide does not need the picture of the whole screen, which cost a full repaint of the pattern at every step of a slider */
+     if (setting.kind != ExteriaWallpaperStandard) view.image = ExteriaSizedWallpaper(setting, size);
+ }
+diff --git a/core/base/exteria_larp_style.h b/core/base/exteria_larp_style.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b56e55c29db6218ce3d4121e5bb74f41e16f563c
+--- /dev/null
++++ b/core/base/exteria_larp_style.h
+@@ -0,0 +1,84 @@
++#ifndef EXTERIA_LARP_STYLE_H
++#define EXTERIA_LARP_STYLE_H
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++/* Declarative, deliberately narrow JSON grammar. All accepted input is ASCII
++   (therefore valid UTF-8), no escapes, nesting, duplicate or unknown keys. */
++#define EXTERIA_LARP_STYLE_MAX_BYTES 16384u
++#define EXTERIA_LARP_STYLE_NAME_MAX 48u
++#define EXTERIA_LARP_STYLE_CANONICAL_MAX 256u
++typedef struct {
++    char name[EXTERIA_LARP_STYLE_NAME_MAX+1];
++    uint32_t background, background_bottom, accent;
++    int has_accent;
++} exteria_larp_style;
++typedef struct { const uint8_t *p, *end; } exteria_larp_cursor;
++static inline void exteria_larp_ws(exteria_larp_cursor *c) {
++    while (c->p < c->end && (*c->p==' ' || *c->p=='\t' || *c->p=='\n' || *c->p=='\r')) ++c->p;
++}
++static inline int exteria_larp_take(exteria_larp_cursor *c, uint8_t v) {
++    exteria_larp_ws(c); if (c->p == c->end || *c->p != v) return 0; ++c->p; return 1;
++}
++static inline int exteria_larp_string(exteria_larp_cursor *c, char *s, size_t cap) {
++    if (!exteria_larp_take(c,'"')) return 0;
++    size_t n=0;
++    while (c->p<c->end && *c->p!='"') {
++        uint8_t ch=*c->p++; if (ch<0x20 || ch>0x7e || ch=='\\' || n+1>=cap) return 0; s[n++]=(char)ch;
++    }
++    if (c->p == c->end) return 0;
++    ++c->p; s[n]=0; return 1;
++}
++static inline int exteria_larp_name(const char *s) {
++    size_t n=0; int alnum=0;
++    for (; n<=EXTERIA_LARP_STYLE_NAME_MAX && s[n]; ++n) {
++        unsigned char c=(unsigned char)s[n];
++        if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')) alnum=1;
++        else if (c!=' ' && c!='-' && c!='_') return 0;
++    }
++    return alnum && n>0 && n<=EXTERIA_LARP_STYLE_NAME_MAX && s[0]!=' ' && s[n-1]!=' ';
++}
++static inline int exteria_larp_color(const char *s, uint32_t *value) {
++    if (strlen(s)!=7 || s[0]!='#') return 0;
++    uint32_t rgb=0;
++    for (size_t i=1;i<7;++i) {
++        unsigned char c=(unsigned char)s[i]; unsigned h;
++        if (c>='0'&&c<='9') h=c-'0'; else if (c>='A'&&c<='F') h=c-'A'+10; else if (c>='a'&&c<='f') h=c-'a'+10; else return 0;
++        rgb=(rgb<<4)|h;
++    }
++    *value=rgb; return 1;
++}
++static inline int exteria_larp_style_parse(const uint8_t *data, size_t n, exteria_larp_style *out) {
++    if (!data || !out || !n || n>EXTERIA_LARP_STYLE_MAX_BYTES) return 0;
++    exteria_larp_cursor c={data,data+n}; exteria_larp_style v; memset(&v,0,sizeof(v)); unsigned seen=0;
++    if (!exteria_larp_take(&c,'{')) return 0;
++    for (;;) {
++        char key[24], value[EXTERIA_LARP_STYLE_NAME_MAX+1]; unsigned bit;
++        if (!exteria_larp_string(&c,key,sizeof(key)) || !exteria_larp_take(&c,':')) return 0;
++        if (!strcmp(key,"version")) bit=1; else if (!strcmp(key,"name")) bit=2; else if (!strcmp(key,"background")) bit=4;
++        else if (!strcmp(key,"backgroundBottom")) bit=8; else if (!strcmp(key,"accent")) bit=16; else return 0;
++        if (seen&bit) return 0;
++        seen|=bit;
++        if (bit==1) { if (!exteria_larp_take(&c,'1')) return 0; }
++        else {
++            if (!exteria_larp_string(&c,value,sizeof(value))) return 0;
++            if (bit==2) { if (!exteria_larp_name(value)) return 0; memcpy(v.name,value,strlen(value)+1); }
++            else if (!exteria_larp_color(value,bit==4?&v.background:bit==8?&v.background_bottom:&v.accent)) return 0;
++        }
++        if (exteria_larp_take(&c,'}')) break;
++        if (!exteria_larp_take(&c,',')) return 0;
++    }
++    exteria_larp_ws(&c); if (c.p!=c.end || (seen&7)!=7) return 0;
++    if (!(seen&8)) v.background_bottom=v.background;
++    v.has_accent=(seen&16)!=0; *out=v; return 1;
++}
++static inline size_t exteria_larp_style_encode(const exteria_larp_style *style, char *out, size_t cap) {
++    if (!style || !out || !cap || !memchr(style->name,0,sizeof(style->name)) || !exteria_larp_name(style->name) ||
++        style->background>0xffffffu || style->background_bottom>0xffffffu || style->accent>0xffffffu || (style->has_accent!=0 && style->has_accent!=1)) return 0;
++    int n=style->has_accent ? snprintf(out,cap,"{\"version\":1,\"name\":\"%s\",\"background\":\"#%06X\",\"backgroundBottom\":\"#%06X\",\"accent\":\"#%06X\"}\n",style->name,(unsigned)style->background,(unsigned)style->background_bottom,(unsigned)style->accent)
++        : snprintf(out,cap,"{\"version\":1,\"name\":\"%s\",\"background\":\"#%06X\",\"backgroundBottom\":\"#%06X\"}\n",style->name,(unsigned)style->background,(unsigned)style->background_bottom);
++    return n>0 && (size_t)n<cap ? (size_t)n : 0;
++}
++#endif
 diff --git a/core/chats/exteria_gift.c b/core/chats/exteria_gift.c
 index 30e81caf8c7e7b69ede574d3d21d77a7d5b0a66a..d0d24c621f043cc795d86ddc2bc0854a7d6abd0e 100644
 --- a/core/chats/exteria_gift.c
@@ -7536,3 +7850,61 @@ index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..e8f90c0547a1345fcf9b1b30edb115c3
      exteria_arena_free(&arena);
      return test_finish("test_gifts");
  }
+diff --git a/tests/core/test_larp_style.c b/tests/core/test_larp_style.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c818058549030b9788ecdc96c81fa60147489975
+--- /dev/null
++++ b/tests/core/test_larp_style.c
+@@ -0,0 +1,52 @@
++#include "exteria_larp_style.h"
++#include <assert.h>
++#include <stdlib.h>
++
++#define PARSE(s,o) exteria_larp_style_parse((const uint8_t *)(s),strlen(s),(o))
++int main(void) {
++    exteria_larp_style style, saved, round;
++    const char *solid="{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\"}";
++    const char *gradient=" {\n\"accent\":\"#aabbcc\",\"backgroundBottom\":\"#000000\",\"version\":1,\"name\":\"Blue-2_X\",\"background\":\"#ffffff\" }\n";
++    assert(PARSE(solid,&style)); assert(!style.has_accent && style.background==0x102030 && style.background_bottom==style.background);
++    assert(PARSE(gradient,&style)); assert(style.has_accent && style.accent==0xaabbcc && style.background==0xffffff && style.background_bottom==0);
++    assert(!strcmp(style.name,"Blue-2_X")); saved=style;
++    char buf[EXTERIA_LARP_STYLE_CANONICAL_MAX]; size_t len=exteria_larp_style_encode(&style,buf,sizeof(buf));
++    assert(len && len==strlen(buf) && PARSE(buf,&round)); assert(!memcmp(&style,&round,sizeof(style)));
++    assert(!exteria_larp_style_encode(&style,buf,1));
++    const char *invalid[]={
++        "{}", "[]", "null", "{\"version\":true,\"name\":\"Night\",\"background\":\"#102030\"}",
++        "{\"version\":01,\"name\":\"Night\",\"background\":\"#102030\"}",
++        "{\"version\":1.0,\"name\":\"Night\",\"background\":\"#102030\"}",
++        "{\"version\":1e0,\"name\":\"Night\",\"background\":\"#102030\"}",
++        "{\"version\":2,\"name\":\"Night\",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\"_ -\",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\" Night\",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\"Night \",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\"N\\u0069ght\",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\"N\xc3\xa9\",\"background\":\"#102030\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#10203G\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#01020304\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":0}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\",\"backgroundBottom\":null}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\",\"accent\":[]}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"file:///private/test\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\",\"plugin\":\"test\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\",\"name\":\"Night\"}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\",}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\"}{}",
++        "{\"version\":1,\"name\":\"Night\",\"background\":\"#102030\"} x",
++        "{\"version\":1,\"name\":\"Night\"}",
++        "{\"name\":\"Night\",\"background\":\"#102030\"}"
++    };
++    for (size_t i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) { assert(!PARSE(invalid[i],&style)); assert(!memcmp(&saved,&style,sizeof(style))); }
++    for (size_t i=0;i<strlen(solid);++i) assert(!exteria_larp_style_parse((const uint8_t *)solid,i,&style));
++    assert(!exteria_larp_style_parse((const uint8_t *)solid,strlen(solid)+1,&style));
++    uint8_t big[EXTERIA_LARP_STYLE_MAX_BYTES+1]; memset(big,' ',sizeof(big)); memcpy(big,solid,strlen(solid));
++    assert(exteria_larp_style_parse(big,sizeof(big)-1,&style)); assert(!exteria_larp_style_parse(big,sizeof(big),&style));
++    /* Canonical serializing + replacing the file round trip, as native Apply does. */
++    assert(PARSE(gradient,&style)); len=exteria_larp_style_encode(&style,buf,sizeof(buf));
++    FILE *f=tmpfile(); assert(f); assert(fwrite(buf,1,len,f)==len); rewind(f); memset(big,0,sizeof(big));
++    assert(fread(big,1,sizeof(big),f)==len); fclose(f); assert(exteria_larp_style_parse(big,len,&round)); assert(!memcmp(&style,&round,sizeof(style)));
++    printf("Larp style tests passed: strict grammar, max bytes, unchanged output on failure, canonical persistence round trip\n");
++    return 0;
++}

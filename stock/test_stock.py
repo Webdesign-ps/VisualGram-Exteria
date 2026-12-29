@@ -25,17 +25,24 @@ class StockBuildTests(unittest.TestCase):
     def test_local_preview_boundary(self):
         visual = (UPSTREAM / "app/features/settings/exteria_visual_gram.m").read_text(encoding="utf-8")
         start = visual.index("- (void)saveLocalEvent:")
-        end = visual.index("+ (void)openFrom:", start)
+        end = visual.index("- (void)replay:", start)
         local = visual[start:end]
         self.assertIn('state[@"localEvents"]', local)
-        self.assertIn('event[@"peer"] isEqual:@(_previewPeer)', local)
+        self.assertIn('event[@"peer"] isEqual:@(_previewPeer)', visual)
         self.assertIn("VGWrite(_session,_account,state)", local)
         for call in ("sendMessage:", "sendGift:", "payments.", "openRealGiftCatalog",
                      "loadGramWallet:", "NSURLSession", "performSelector:", "insertMessage:"):
             self.assertNotIn(call, local)
         profile = (UPSTREAM / "app/features/profile/exteria_profile_details.m").read_text(encoding="utf-8")
-        self.assertIn("_own ? LarpLocalBalance(_session) : nil", profile)
-        self.assertIn("if (_local)", profile)
+        self.assertNotIn("LarpLocalBalance(", profile)
+        real_profile = (UPSTREAM / "app/features/chats/exteria_profile_controller.m").read_text(encoding="utf-8")
+        self.assertNotIn("LarpGiftStrip(", real_profile)
+        chat = (UPSTREAM / "app/features/chats/exteria_chat_controller.m").read_text(encoding="utf-8")
+        self.assertIn("case ExteriaAttachGift: [self openRealGiftCatalog]", chat)
+        self.assertIn("ExteriaAttachDemo", chat)
+        self.assertIn("VGModeEnabled", local)
+        settings = (UPSTREAM / "app/features/chats/exteria_settings_controller.m").read_text(encoding="utf-8")
+        self.assertIn("LarpShowRealWallet", settings)
 
     def test_ukrainian_strings(self):
         import re
@@ -80,7 +87,7 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(p["CFBundleShortVersionString"], STOCK_MARKETING_VERSION)
         self.assertEqual(p["CFBundleVersion"], STOCK_BUILD_VERSION)
         self.assertEqual(STOCK_MARKETING_VERSION, "3.9.0")
-        self.assertEqual(STOCK_BUILD_VERSION, "3.9.7")
+        self.assertEqual(STOCK_BUILD_VERSION, "3.9.8")
         self.assertEqual(p["MinimumOSVersion"], IOS_TARGET)
         self.assertEqual(p["UIBackgroundModes"], ["audio"])
         self.assertEqual(p["UIRequiredDeviceCapabilities"], ["arm64"])
@@ -140,7 +147,7 @@ class StockBuildTests(unittest.TestCase):
 
     def test_deny_stale_build_or_changed_service_version(self):
         with TemporaryDirectory() as tmp:
-            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.7")):
+            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.8")):
                 path = Path(tmp) / (field + ".ipa")
                 self.fixture(path, manifest={field:value})
                 with self.assertRaises(InvalidIPA):

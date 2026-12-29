@@ -1,0 +1,1150 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index c01d035..9b4a476 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -3004,7 +3004,10 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+     CGSize windowSize = self.view.window ? self.view.window.bounds.size : [UIScreen mainScreen].bounds.size;
+     BOOL landscape = windowSize.width > windowSize.height;
+     if (ExteriaIsPad()) return landscape ? 352 : 264;
+-    return landscape ? 162 : 216;
++    if (landscape) return 162;
++    CGFloat columns = MAX(4, floor(windowSize.width / 78.0));
++    // Sticker strip, pack header, bottom controls, and five full rows.
++    return MIN(floor(windowSize.height * 0.65), 44 + 34 + 54 + ceil(5 * windowSize.width / columns));
+ }
+ 
+ - (void)layoutChat {
+@@ -3298,7 +3301,7 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+     }
+     if (!_backBadge) return;
+     BOOL show = count > 0 && !ExteriaIsDetailRoot(self);
+-    NSString *text = count > 999 ? @"999+" : [NSString stringWithFormat:@"%ld", (long)count];
++    NSString *text = [NSString stringWithFormat:@"%ld", (long)count];
+     BOOL changed = _backBadge.hidden == show || (show && ![_backBadge.text isEqualToString:text]);
+     if (show) _backBadge.text = text;
+     _backBadge.hidden = !show;
+@@ -4412,7 +4415,7 @@ static int ExteriaCompareMessageOrder(const void *first, const void *second) {
+     NSArray *server = [_server allValues];
+     /* a message on its way belongs to the end of the chat, which a window around an old message does not show */
+     NSArray *local = _window ? [NSArray array] : [self localWithoutServerTwins];
+-    if (!_window && _dialog.peerId > 0 && ExteriaFakeGiftsEnabled(_session)) {
++    if (!_window && _dialog.kind == EXTERIA_DIALOG_USER && _dialog.peerId > 0 && (ExteriaFakeGiftsEnabled(_session) || LarpPremiumEnabled(_session))) {
+         NSMutableArray *combined = [NSMutableArray arrayWithArray:local];
+         for (ExteriaSavedGift *saved in ExteriaFakeChatGiftsForDialog(_dialog)) {
+             ExteriaMessage *message = [ExteriaMessage localGiftMessageWithGift:saved.gift note:saved.note date:saved.date fromId:saved.fromId];
+@@ -8057,9 +8060,48 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+     return _dialog.kind == EXTERIA_DIALOG_USER && !_dialog.saved;
+ }
+ 
++- (void)celebrateGift {
++    if (!self.view.window || ExteriaReduceMotionEnabled() || !ExteriaLiteSmoothTransitions()) return;
++    UIView *host = self.view;
++    for (NSInteger i = 0; i < 34; ++i) {
++        UILabel *piece = [[[UILabel alloc] initWithFrame:CGRectMake(0,0,18,20)] autorelease];
++        piece.text = i%3 == 0 ? @"★" : (i%3 == 1 ? @"●" : @"▰");
++        piece.textColor = [UIColor colorWithHue:(i%9)/9.0 saturation:0.75 brightness:1 alpha:1];
++        piece.font = ExteriaFontBold(10 + i%7);
++        piece.backgroundColor = [UIColor clearColor];
++        piece.userInteractionEnabled = NO;
++        piece.isAccessibilityElement = NO;
++        piece.center = CGPointMake(arc4random_uniform(MAX(1,(uint32_t)host.bounds.size.width)), -12);
++        [host addSubview:piece];
++        [UIView animateWithDuration:1.2 + 0.1*(i%6) delay:0.025*(i%13) options:UIViewAnimationOptionCurveEaseIn animations:^{
++            piece.center = CGPointMake(piece.center.x + (CGFloat)(i%7)*17-50, host.bounds.size.height+18);
++            piece.transform = CGAffineTransformMakeRotation(i%2 ? 2.9 : -2.9);
++        } completion:^(BOOL finished) { [piece removeFromSuperview]; }];
++    }
++}
++
+ - (void)openRealGiftCatalog {
+     ExteriaGiftCatalogController *catalog = [[[ExteriaGiftCatalogController alloc] initWithSession:_session dialog:_dialog avatars:_avatars media:_media] autorelease];
+-    [self.navigationController pushViewController:catalog animated:YES];
++    ExteriaWeakReference *chatRef = _weak;
++    catalog.sentHandler = ^{
++        ExteriaChatController *chat = chatRef.target;
++        [chat rebuildItems];
++        [chat scrollToBottomAnimated:NO];
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
++            [(ExteriaChatController *)chatRef.target celebrateGift];
++        });
++    };
++    if (@available(iOS 15.0, *)) {
++        UINavigationController *nav = [[[UINavigationController alloc] initWithRootViewController:catalog] autorelease];
++        nav.navigationBarHidden = YES;
++        nav.modalPresentationStyle = UIModalPresentationPageSheet;
++        nav.sheetPresentationController.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
++        nav.sheetPresentationController.prefersGrabberVisible = YES;
++        catalog.showsCloseButton = YES;
++        [self presentViewController:nav animated:YES completion:nil];
++    } else {
++        [self.navigationController pushViewController:catalog animated:YES];
++    }
+ }
+ 
+ /* the picture and name at the top of the chat open the gifts of that person, or our own for the saved messages */
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index dfba650..755696c 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -76,7 +76,8 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+                                                 maxLines:4 flush:0.5] retain];
+         card->_noteOrigin = CGPointMake(floor((width - inner) / 2), y);
+         y += ceil(card->_note.size.height) + 3;
+-    } else if (gift.unique && gift.model.length) {
++    }
++    if (gift.unique && (gift.model.length || gift.backdrop.length || gift.pattern.length)) {
+         NSMutableArray *names = [NSMutableArray array], *values = [NSMutableArray array];
+         NSString *keys[3] = {@"gifts.row.model", @"gifts.row.backdrop", @"gifts.row.pattern"};
+         NSString *texts[3] = {gift.model, gift.backdrop, gift.pattern};
+@@ -208,7 +209,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+         [[card.rowValues objectAtIndex:i] drawAtPoint:[[card.rowValueOrigins objectAtIndex:i] CGPointValue]];
+     }
+     CGRect button = card.buttonFrame;
+-    [[UIColor colorWithWhite:0 alpha:0.13] setFill];
++    [[UIColor colorWithWhite:0 alpha:0.23] setFill];
+     [[UIBezierPath bezierPathWithRoundedRect:button cornerRadius:button.size.height / 2] fill];
+     [card.button drawAtPoint:card.buttonTextOrigin];
+ }
+@@ -284,9 +285,13 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     NSUInteger token = _token;
+     self.bounds = CGRectMake(0, 0, layout.size.width, layout.size.height);
+     CGRect all = self.bounds;
+-    BOOL themed = gift.unique && gift.hasBackdropColors;
+-    self.backgroundColor = themed ? ExteriaGiftRgb(gift.backdropEdge) : ExteriaColorBubbleCapsule();
++    BOOL themed = (gift.unique || gift.local) && gift.hasBackdropColors;
++    self.backgroundColor = themed ? ExteriaGiftRgb(gift.backdropEdge) :
++        (ExteriaThemeIsDark() ? [UIColor colorWithRed:0.14 green:0.12 blue:0.22 alpha:0.94] : ExteriaColorCard());
++    self.layer.cornerRadius = 22;
++    self.clipsToBounds = YES;
+     _backdrop.frame = all;
++    _backdrop.expressive = gift.local;
+     _backdrop.hidden = !themed;
+     _backdrop.symbol = nil;
+     _ribbonView.frame = all;
+@@ -308,6 +313,10 @@ static UIImage *ExteriaGiftParticleImage(void) {
+         }
+     }
+     _poster.frame = layout.stickerFrame;
++    if (gift.local && !ExteriaReduceMotionEnabled() && [self animationAllowed]) {
++        _poster.transform = CGAffineTransformMakeScale(0.78, 0.78);
++        [UIView animateWithDuration:0.34 animations:^{ _poster.transform = CGAffineTransformIdentity; }];
++    }
+     _text.frame = all;
+     _text.card = layout;
+     [self loadAnimationOf:gift.sticker media:media token:token];
+@@ -364,6 +373,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+ }
+ 
+ - (void)setActive:(BOOL)active {
++    if (active && !_active && _layout.gift.local) _played = NO;
+     _active = active;
+     [_text setSparkling:active && [self animationAllowed]];
+     [self playIfDue];
+diff --git a/app/features/gifts/exteria_contact_picker_controller.m b/app/features/gifts/exteria_contact_picker_controller.m
+index 23e6acd..cd3eafb 100644
+--- a/app/features/gifts/exteria_contact_picker_controller.m
++++ b/app/features/gifts/exteria_contact_picker_controller.m
+@@ -10,6 +10,7 @@
+     ExteriaWeakReference *_weak;
+     ExteriaPeopleAvatars *_faces;
+     NSArray *_all;
++    NSArray *_recent;
+     NSString *_status;
+     ExteriaPerson *_selfPerson;
+     void (^_pickHandler)(ExteriaDialog *);
+@@ -40,6 +41,7 @@
+     [_session release];
+     [_avatars release];
+     [_all release];
++    [_recent release];
+     [_status release];
+     [_selfPerson release];
+     [_pickHandler release];
+@@ -58,6 +60,14 @@
+     [super viewDidLoad];
+     [self rebuild];
+     ExteriaWeakReference *weak = _weak;
++    if (_selfPerson) [_session loadDialogs:^(NSArray *dialogs, NSString *error) {
++        ExteriaContactPickerController *me = weak.target;
++        if (!me || error) return;
++        [me->_recent release];
++        me->_recent = [dialogs copy];
++        [me rebuild];
++        if (me.searching) [me reloadSearchResults];
++    }];
+     [_session loadContacts:^(NSArray *items, NSString *errorName) {
+         ExteriaContactPickerController *me = weak.target;
+         if (!me) return;
+@@ -110,17 +120,32 @@
+                                             tap:^{ [(ExteriaContactPickerController *)weak.target choose:person]; }];
+ }
+ 
+-- (NSArray *)sectionsForPeople:(NSArray *)people withSelf:(BOOL)withSelf footer:(NSString *)footer {
++- (NSArray *)sectionsForPeople:(NSArray *)people withSelf:(BOOL)withSelf footer:(NSString *)footer query:(NSString *)query {
+     NSMutableArray *sections = [NSMutableArray array];
+     if (withSelf && _selfPerson) [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:[NSArray arrayWithObject:[self rowOfPerson:_selfPerson]]]];
+     NSMutableArray *rows = [NSMutableArray array];
+-    for (ExteriaPerson *person in people) [rows addObject:[self rowOfPerson:person]];
++    NSMutableSet *known = [NSMutableSet set];
++    for (ExteriaPerson *person in people) {
++        [known addObject:@(person.userId)];
++        [rows addObject:[self rowOfPerson:person]];
++    }
++    ExteriaWeakReference *weak = _weak;
++    for (ExteriaDialog *dialog in _recent) {
++        if (dialog.kind != EXTERIA_DIALOG_USER || dialog.saved || dialog.peerId <= 0 || [known containsObject:@(dialog.peerId)]) continue;
++        if (query.length && [dialog.title rangeOfString:query options:NSCaseInsensitiveSearch].location == NSNotFound) continue;
++        [known addObject:@(dialog.peerId)];
++        [rows addObject:[ExteriaSettingsRow rowWithTitle:dialog.title value:nil tap:^{
++            ExteriaContactPickerController *me = weak.target;
++            if (me && me->_pickHandler) me->_pickHandler(dialog);
++        }]];
++    }
++    if (rows.count) footer = nil;
+     [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:footer rows:rows]];
+     return sections;
+ }
+ 
+ - (void)rebuild {
+-    self.sections = [self sectionsForPeople:_all withSelf:YES footer:_status];
++    self.sections = [self sectionsForPeople:_all withSelf:YES footer:_status query:nil];
+     [self reloadSettings];
+ }
+ 
+@@ -133,7 +158,7 @@
+         if ([person.name rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound ||
+             [person.username rangeOfString:query options:NSCaseInsensitiveSearch].location != NSNotFound) [matches addObject:person];
+     }
+-    return [self sectionsForPeople:matches withSelf:NO footer:matches.count ? nil : NSLocalizedString(@"chats.nothing", nil)];
++    return [self sectionsForPeople:matches withSelf:NO footer:NSLocalizedString(@"chats.nothing", nil) query:query];
+ }
+ 
+ @end
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index 211c7f3..887ea34 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -154,8 +154,8 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGContextDrawRadialGradient(context, gradient, center, 0, center, reach, kCGGradientDrawsAfterEndLocation);
+     CGGradientRelease(gradient);
+     CGColorSpaceRelease(space);
+-    if (_expressive) [self drawShapesAround:center size:size];
+-    else if (_symbol) [self drawPatternAround:center size:size];
++    if (_symbol) [self drawPatternAround:center size:size];
++    else if (_expressive) [self drawShapesAround:center size:size];
+ }
+ 
+ - (void)drawPatternAround:(CGPoint)center size:(CGSize)size {
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 6a77651..2a328a1 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -9,6 +9,12 @@
+ #import "exteria_star_gift.h"
+ #import "exteria_theme.h"
+ #import "exteria_visual_gram.h"
++#import "exteria_gift_detail_controller.h"
++#import "exteria_weak_reference.h"
++#import "exteria_settings_kit.h"
++#import "exteria_platform.h"
++#import "exteria_sheet.h"
++#import <QuartzCore/QuartzCore.h>
+ 
+ @interface ExteriaGiftCatalogController () <ExteriaGiftGridDelegate, ExteriaFilterBarDelegate> {
+     ExteriaDialog *_dialog;
+@@ -22,6 +28,13 @@
+     ExteriaFilterBar *_filters;
+     exteria_gift_prices _prices;
+     NSInteger _stockIndex;
++    NSInteger _collectibles;
++    long long _collectionId;
++    NSString *_next;
++    NSString *_attribute;
++    NSString *_selection;
++    BOOL _descending;
++    UIView *_offers;
+     NSInteger _limitedIndex;
+     NSInteger _firstPrice;
+     BOOL _loading;
+@@ -45,6 +58,10 @@
+     _grid.delegate = nil;
+     [_dialog release];
+     [_grid release];
++    [_next release];
++    [_attribute release];
++    [_selection release];
++    [_offers release];
+     [_spinner release];
+     [_status release];
+     [_retry release];
+@@ -91,7 +108,7 @@
+     _spinner.center = CGPointMake(CGRectGetMidX(body), CGRectGetMidY(body));
+     _status.frame = CGRectMake(body.origin.x + 24, CGRectGetMidY(body) - 40, body.size.width - 48, 60);
+     _retry.frame = CGRectMake(CGRectGetMidX(body) - 70, CGRectGetMidY(body) + 24, 140, 40);
+-    _balance.frame = CGRectMake(0, 0, body.size.width, ExteriaThemeIsApple() ? 36 : 28);
++    _balance.frame = CGRectMake(0, _offers ? 134 : 0, body.size.width, 36);
+ }
+ 
+ - (void)viewDidLoad {
+@@ -101,10 +118,80 @@
+ 
+ - (void)viewWillAppear:(BOOL)animated {
+     [super viewWillAppear:animated];
++    if (!_collectionId && _gifts && ExteriaFakeGiftsEnabled(self.session)) {
++        NSMutableArray *updated = [NSMutableArray arrayWithArray:ExteriaFakeGiftableNFTs(self.session)];
++        for (ExteriaStarGift *gift in _gifts) if (!gift.local) [updated addObject:gift];
++        [_gifts release];
++        _gifts = [updated copy];
++        [self showFilter:_filters.selectedIndex];
++    }
+     [self loadBalance];
+ }
+ 
++- (void)goBack {
++    if (self.showsCloseButton && self.navigationController.viewControllers.firstObject == self)
++        [self.navigationController dismissViewControllerAnimated:YES completion:nil];
++    else [super goBack];
++}
++
++- (void)finishSelection {
++    if (_sentHandler) _sentHandler();
++    [self goBack];
++}
++
++- (void)premiumTapped:(UIButton *)sender {
++    NSInteger months = sender.tag;
++    NSString *prompt = [NSString stringWithFormat:ExteriaLarpText(@"Premium for %@ · %ld months", @"Premium для %@ · %ld міс."), _dialog.title, (long)months];
++    ExteriaConfirmAction(self, prompt, NSLocalizedString(@"gifts.send", nil), ^{
++        if (LarpPresentPremium(self.session, _dialog, months)) [self finishSelection];
++        else ExteriaGiftAlert(nil, ExteriaLarpText(@"Check your Premium switch.", @"Перевірте перемикач Premium."));
++    });
++}
++
+ - (void)loadBalance {
++    if (_collectionId) return;
++    if (LarpPremiumEnabled(self.session) && !_dialog.saved && !_offers) {
++        CGFloat width = self.view.bounds.size.width;
++        _offers = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 174)];
++        UILabel *title = [[[UILabel alloc] initWithFrame:CGRectMake(16, 6, width-32, 36)] autorelease];
++        title.text = [NSString stringWithFormat:@"✦  Premium · %@", _dialog.title];
++        title.textColor = ExteriaColorTitle();
++        title.font = ExteriaFontSemibold(20);
++        title.textAlignment = NSTextAlignmentCenter;
++        title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
++        [_offers addSubview:title];
++        for (NSInteger i = 0; i < 3; ++i) {
++            UIButton *option = ExteriaButton();
++            option.tag = i == 2 ? 12 : (i+1)*3;
++            option.frame = CGRectMake(12+i*(width-16)/3, 48, (width-40)/3, 84);
++            option.autoresizingMask = UIViewAutoresizingFlexibleWidth | (i ? UIViewAutoresizingFlexibleLeftMargin : 0) | (i < 2 ? UIViewAutoresizingFlexibleRightMargin : 0);
++            option.backgroundColor = [UIColor colorWithHue:0.57+i*0.095 saturation:0.6 brightness:0.79 alpha:1];
++            option.layer.cornerRadius = 19;
++            option.titleLabel.numberOfLines = 2;
++            option.titleLabel.textAlignment = NSTextAlignmentCenter;
++            option.titleLabel.font = ExteriaFontSemibold(16);
++            [option setTitle:[NSString stringWithFormat:ExteriaLarpText(@"★\n%ld mo.", @"★\n%ld міс."), (long)option.tag] forState:UIControlStateNormal];
++            [option setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++            [option addTarget:self action:@selector(premiumTapped:) forControlEvents:UIControlEventTouchUpInside];
++            [_offers addSubview:option];
++        }
++        [_offers addSubview:_balance];
++        _grid.headerView = _offers;
++    }
++    if (ExteriaFakeGiftsEnabled(self.session)) {
++        UILabel *amount = (UILabel *)[_offers viewWithTag:900];
++        if (!amount) {
++            amount = [[[UILabel alloc] initWithFrame:CGRectMake(0, _offers ? 134 : 0, self.view.bounds.size.width, 38)] autorelease];
++            amount.tag = 900;
++            amount.autoresizingMask = UIViewAutoresizingFlexibleWidth;
++            amount.textAlignment = NSTextAlignmentCenter;
++            amount.textColor = ExteriaColorAccent();
++            if (_offers) [_offers addSubview:amount];
++            else _grid.headerView = amount;
++        }
++        amount.text = [NSString stringWithFormat:@"💎 %@ GRAM", ExteriaFakeGramBalance(self.session)];
++        return;
++    }
+     [self retain];
+     [self.session loadStarsBalance:^(long long stars, NSString *errorName) {
+         [self autorelease];
+@@ -113,12 +200,14 @@
+             return;
+         }
+         _balance.image = ExteriaStarsImage(NSLocalizedString(@"gifts.balance", nil), stars, ExteriaThemeIsApple() ? ExteriaFontSemibold(15) : ExteriaFontRegular(14), ExteriaColorSecondary());
+-        _grid.headerView = _balance;
++        if (!_offers) _grid.headerView = _balance;
+     }];
+ }
+ 
+ - (void)buildFilters {
+     NSMutableArray *titles = [NSMutableArray arrayWithObject:NSLocalizedString(@"chats.filter.all", nil)];
++    _collectibles = (NSInteger)titles.count;
++    [titles addObject:ExteriaLarpText(@"Collectibles", @"Колекційні")];
+     NSUInteger stock = 0, limited = 0;
+     for (ExteriaStarGift *gift in _gifts) {
+         if (!gift.soldOut) ++stock;
+@@ -152,25 +241,112 @@
+     NSMutableArray *tiles = [NSMutableArray array];
+     for (ExteriaStarGift *gift in _gifts) {
+         if (index > 0) {
++            if (index == _collectibles && !(gift.unique || gift.upgradeVariants > 0 || gift.limited || gift.upgradeStars > 0)) continue;
+             if (index == _stockIndex && gift.soldOut) continue;
+             if (index == _limitedIndex && !gift.limited) continue;
+             if (index >= _firstPrice && gift.stars != _prices.values[index - _firstPrice]) continue;
+         }
+         [visible addObject:gift];
+-        [tiles addObject:ExteriaTileForCatalogGift(gift)];
++        ExteriaGiftTileInfo *tile = ExteriaTileForCatalogGift(gift);
++        if (index == _collectibles && !gift.local) {
++            tile.title = gift.title.length ? gift.title : ExteriaLarpText(@"Collection", @"Колекція");
++            tile.starsAmount = 0;
++            tile.caption = ExteriaLarpText(@"Market ›", @"Маркет ›");
++            tile.dimmed = NO;
++        }
++        [tiles addObject:tile];
+     }
+     [_visibleGifts release];
+     _visibleGifts = [visible copy];
+     [_grid setTiles:tiles];
+ }
+ 
++- (void)refreshMarket {
++    NSArray *sorted = [_gifts sortedArrayUsingComparator:^NSComparisonResult(ExteriaStarGift *a, ExteriaStarGift *b) {
++        return _descending ? [@(b.stars) compare:@(a.stars)] : [@(a.stars) compare:@(b.stars)];
++    }];
++    NSMutableArray *rows = [NSMutableArray array], *tiles = [NSMutableArray array];
++    for (ExteriaStarGift *gift in sorted) {
++        if (_attribute && ![[gift valueForKey:_attribute] isEqual:_selection]) continue;
++        [rows addObject:gift];
++        [tiles addObject:ExteriaTileForCatalogGift(gift)];
++    }
++    [_visibleGifts release];
++    _visibleGifts = [rows copy];
++    [_grid setTiles:tiles];
++    _status.text = rows.count ? @"" : ExteriaLarpText(@"No listings", @"Немає пропозицій");
++}
++
++- (void)marketFilter:(NSInteger)index {
++    _filters.selectedIndex = -1;
++    if (index == 0) { _descending = !_descending; [self refreshMarket]; return; }
++    if (index == 4) { [self loadMarket]; return; }
++    if (index < 1 || index > 3) return;
++    NSString *key = [@[@"model", @"backdrop", @"pattern"] objectAtIndex:index-1];
++    NSMutableArray *options = [NSMutableArray arrayWithObject:NSLocalizedString(@"chats.filter.all", nil)];
++    for (ExteriaStarGift *gift in _gifts) {
++        NSString *name = [gift valueForKey:key];
++        if (name.length && ![options containsObject:name]) [options addObject:name];
++    }
++    ExteriaSettingsChoose(self, self.screenTitle, options, ^(NSUInteger position) {
++        if (position >= options.count) return;
++        [_attribute release];
++        _attribute = position ? [key copy] : nil;
++        [_selection release];
++        _selection = position ? [[options objectAtIndex:position] copy] : nil;
++        [self refreshMarket];
++        [_grid scrollToTop];
++    });
++}
++
++- (void)loadMarket {
++    if (_loading || (_gifts && !_next.length)) return;
++    _loading = YES;
++    _retry.hidden = YES;
++    [_spinner startAnimating];
++    [self.session larpListings:_collectionId offset:_next ?: @"" completion:^(NSArray *items, NSString *next, NSString *error) {
++        _loading = NO;
++        [_spinner stopAnimating];
++        if (error) {
++            _status.text = ExteriaGiftErrorText(error);
++            _retry.hidden = NO;
++            return;
++        }
++        NSMutableArray *all = [NSMutableArray arrayWithArray:_gifts ?: @[]];
++        NSMutableSet *numbers = [NSMutableSet set];
++        for (ExteriaStarGift *gift in all) [numbers addObject:@(gift.number)];
++        for (ExteriaStarGift *gift in items) {
++            if (![numbers containsObject:@(gift.number)]) [all addObject:gift];
++            [numbers addObject:@(gift.number)];
++        }
++        [_gifts release];
++        _gifts = [all copy];
++        NSString *cursor = [next isEqual:_next] ? nil : [next copy];
++        [_next release];
++        _next = cursor;
++        NSMutableArray *labels = [NSMutableArray arrayWithObjects:ExteriaLarpText(@"Price ↕", @"Ціна ↕"), ExteriaLarpText(@"Model", @"Модель"), ExteriaLarpText(@"Backdrop", @"Фон"), ExteriaLarpText(@"Symbol", @"Символ"), nil];
++        if (_next.length) [labels addObject:ExteriaLarpText(@"More +", @"Ще +")];
++        _filters.delegate = nil;
++        [_filters removeFromSuperview];
++        [_filters release];
++        _filters = [[ExteriaFilterBar alloc] initWithTitles:labels];
++        _filters.delegate = self;
++        _filters.selectedIndex = -1;
++        [self.view addSubview:_filters];
++        [self.view setNeedsLayout];
++        [self refreshMarket];
++    }];
++}
++
+ - (void)filterBar:(ExteriaFilterBar *)bar didSelectIndex:(NSInteger)index {
++    if (_collectionId) { [self marketFilter:index]; return; }
+     if (bar != _filters || index < 0 || index >= _firstPrice + (NSInteger)_prices.count) return;
+     [self showFilter:index];
+     [_grid scrollToTop];
+ }
+ 
+ - (void)load {
++    if (_collectionId) { [self loadMarket]; return; }
+     if (_loading || _gifts) return;
+     _loading = YES;
+     _retry.hidden = YES;
+@@ -193,7 +369,7 @@
+         [_gifts release];
+         _gifts = [all retain];
+         _status.text = all.count ? @"" : NSLocalizedString(@"gifts.catalog.empty", nil);
+-        if (ExteriaThemeIsApple()) [self buildFilters];
++        [self buildFilters];
+         [self showFilter:0];
+     }];
+ }
+@@ -202,6 +378,25 @@
+     (void)grid;
+     if (index >= _visibleGifts.count) return;
+     ExteriaStarGift *gift = [_visibleGifts objectAtIndex:index];
++    if (_collectionId) {
++        ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:0 fromName:nil date:0 note:nil messageId:0];
++        ExteriaGiftDetailController *detail = [[[ExteriaGiftDetailController alloc] initWithSession:self.session gift:saved mine:NO avatars:self.avatars media:self.media] autorelease];
++        detail.larpListing = YES;
++        ExteriaWeakReference *parent = [ExteriaWeakReference referenceTo:self];
++        detail.changedHandler = ^{
++            ExteriaGiftCatalogController *market = parent.target;
++            if (market) [market performSelector:@selector(goBack) withObject:nil afterDelay:0.25];
++        };
++        [detail showInViewController:self];
++        return;
++    }
++    if (_filters.selectedIndex == _collectibles && !gift.local) {
++        ExteriaGiftCatalogController *market = [[[ExteriaGiftCatalogController alloc] initWithSession:self.session dialog:_dialog avatars:self.avatars media:self.media] autorelease];
++        market->_collectionId = gift.giftId;
++        market.screenTitle = gift.title.length ? gift.title : ExteriaLarpText(@"Market", @"Маркет");
++        [self.navigationController pushViewController:market animated:YES];
++        return;
++    }
+     if (!gift.canBuy && !(ExteriaFakeGiftsEnabled(self.session) && !gift.local)) {
+         ExteriaGiftAlert(nil, NSLocalizedString(gift.auction ? @"gifts.auction" : @"gifts.soldout.notice", nil));
+         return;
+@@ -213,7 +408,8 @@
+         /* back to the screen that opened the catalog, past the form and the catalog */
+         NSArray *stack = self.navigationController.viewControllers;
+         NSUInteger at = [stack indexOfObject:self];
+-        if (at != NSNotFound && at > 0) [self.navigationController popToViewController:[stack objectAtIndex:at - 1] animated:YES];
++        if (at == 0 && self.showsCloseButton) [self goBack];
++        else if (at != NSNotFound && at > 0) [self.navigationController popToViewController:[stack objectAtIndex:at - 1] animated:YES];
+     };
+     [self.navigationController pushViewController:compose animated:YES];
+ }
+diff --git a/app/features/gifts/exteria_gift_compose_controller.m b/app/features/gifts/exteria_gift_compose_controller.m
+index 4d37b50..b571317 100644
+--- a/app/features/gifts/exteria_gift_compose_controller.m
++++ b/app/features/gifts/exteria_gift_compose_controller.m
+@@ -12,6 +12,7 @@
+ #import "exteria_lottie_view.h"
+ #import "exteria_message.h"
+ #import "exteria_visual_gram.h"
++#import "exteria_gift_backdrop_view.h"
+ #import "exteria_platform.h"
+ #import "exteria_symbol.h"
+ #import "exteria_theme.h"
+@@ -27,6 +28,7 @@
+ @interface ExteriaGiftComposeController () <UITextViewDelegate, UIAlertViewDelegate, ExteriaCustomEmojiPickerDelegate> {
+     ExteriaDialog *_dialog;
+     ExteriaStarGift *_gift;
++    ExteriaGiftBackdropView *_cover;
+     UIScrollView *_scroll;
+     UIImageView *_picture;
+     ExteriaLottieView *_animation;
+@@ -115,6 +117,16 @@ static UILabel *ExteriaComposeLabel(UIColor *color, CGFloat size, BOOL bold) {
+         ExteriaScrollViewOwnsInsets(_scroll);
+     }
+     [root addSubview:_scroll];
++    _cover = [[[ExteriaGiftBackdropView alloc] init] autorelease];
++    _cover.layer.cornerRadius = 24;
++    _cover.clipsToBounds = YES;
++    _cover.centerColor = _gift.hasBackdropColors ? _gift.backdropCenter : 0x7862ba;
++    _cover.edgeColor = _gift.hasBackdropColors ? _gift.backdropEdge : 0x38315f;
++    _cover.patternColor = _gift.hasBackdropColors ? _gift.backdropPattern : 0xffffff;
++    _cover.focus = CGPointMake(0.5,0.45);
++    _cover.expressive = YES;
++    _cover.symbol = ExteriaFakeGiftSymbol(_gift);
++    [_scroll addSubview:_cover];
+     _picture = [[UIImageView alloc] init];
+     _picture.contentMode = UIViewContentModeScaleAspectFit;
+     [_scroll addSubview:_picture];
+@@ -180,7 +192,15 @@ static UILabel *ExteriaComposeLabel(UIColor *color, CGFloat size, BOOL bold) {
+     _send.layer.cornerRadius = ExteriaThemeIsApple() ? 26 : 12;
+     if (ExteriaThemeIsApple()) ExteriaAttachBounce(_send, -0.04);
+     _send.titleLabel.font = ExteriaFontSemibold(17);
++    if (_gift.local || ExteriaFakeGiftsEnabled(self.session)) {
++        NSString *label = _gift.local ? NSLocalizedString(@"gifts.send", nil) :
++            [NSString stringWithFormat:@"%@ · %lld GRAM", NSLocalizedString(@"gifts.send", nil), _gift.stars];
++        [_send setTitle:label forState:UIControlStateNormal];
++        [_send setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++        _price.hidden = YES;
++    } else {
+     [_send setImage:ExteriaStarsImage(NSLocalizedString(@"gifts.send.for", nil), _gift.stars, ExteriaFontSemibold(17), [UIColor whiteColor]) forState:UIControlStateNormal];
++    }
+     [_send addTarget:self action:@selector(sendTapped) forControlEvents:UIControlEventTouchUpInside];
+     UIView *controls = ExteriaThemeIsApple() ? root : _scroll;
+     [controls addSubview:_send];
+@@ -239,6 +259,7 @@ static UILabel *ExteriaComposeLabel(UIColor *color, CGFloat size, BOOL bold) {
+     CGFloat x = (width - inner) / 2;
+     CGFloat y = 18;
+     CGRect sticker = CGRectMake((width - STICKER_SIDE) / 2, y, STICKER_SIDE, STICKER_SIDE);
++    _cover.frame = CGRectMake(x, 6, inner, STICKER_SIDE + 24);
+     _picture.frame = sticker;
+     _animation.frame = sticker;
+     y += STICKER_SIDE + 8;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.h b/app/features/gifts/exteria_gift_detail_controller.h
+index 8e23ef2..d6b5a7f 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.h
++++ b/app/features/gifts/exteria_gift_detail_controller.h
+@@ -24,6 +24,7 @@
+ 
+ /* runs on the main thread after anything changed on the server, so the list can load again */
+ @property (nonatomic, copy) void (^changedHandler)(void);
++@property (nonatomic, assign) BOOL larpListing;
+ 
+ /* shows the detail in a bottom sheet owned by the host */
+ - (void)showInViewController:(UIViewController *)host;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index a5003bd..c2c97b4 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -314,7 +314,7 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ 
+ - (void)buildBodyInView:(UIView *)root {
+     ExteriaStarGift *gift = _saved.gift;
+-    BOOL unique = gift.unique && gift.hasBackdropColors;
++    BOOL unique = (gift.unique || gift.local) && gift.hasBackdropColors;
+     _scroll = [[UIScrollView alloc] init];
+     _scroll.bounces = NO;
+     if (self.showsCloseButton) {
+@@ -375,6 +375,10 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     _spinner.hidesWhenStopped = YES;
+     [_scroll addSubview:_spinner];
+     if (_mine) [self buildButtons];
++    if (self.larpListing && gift.stars > 0 && ExteriaFakeGiftsEnabled(self.session)) {
++        NSString *price = [NSString stringWithFormat:ExteriaLarpText(@"Add for %lld GRAM", @"Додати за %lld GRAM"), gift.stars];
++        [self buttonTitled:price symbol:ExteriaSymbolGift action:@selector(larpCollect) destructive:NO];
++    }
+     if (_mine && !gift.unique && _saved.convertStars > 0) {
+         ExteriaWeakReference *weak = _detailWeak;
+         [self.session loadGiftConvertPeriod:^(int32_t seconds, NSString *error) {
+@@ -413,12 +417,18 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+         if (gift.model.length) [_facts addRow:NSLocalizedString(@"gifts.row.model", nil) text:gift.model pill:ExteriaDetailRarity(gift.modelPermille)];
+         if (gift.pattern.length) [_facts addRow:NSLocalizedString(@"gifts.row.pattern", nil) text:gift.pattern pill:ExteriaDetailRarity(gift.patternPermille)];
+         if (gift.backdrop.length) [_facts addRow:NSLocalizedString(@"gifts.row.backdrop", nil) text:gift.backdrop pill:ExteriaDetailRarity(gift.backdropPermille)];
++        if (self.larpListing) [_facts addRow:ExteriaLarpText(@"Price", @"Ціна") text:ExteriaStarsText(gift.stars) pill:nil];
+         if (gift.total) {
+             NSString *issued = [NSString stringWithFormat:@"%@/%@", ExteriaDetailCount(gift.remains), ExteriaDetailCount(gift.total)];
+             [_facts addRow:NSLocalizedString(@"gifts.row.quantity", nil) text:[NSString stringWithFormat:NSLocalizedString(@"gifts.row.issued", nil), issued] pill:nil];
+         }
+         return;
+     }
++    if (gift.local && gift.unique) {
++        if (gift.model.length) [_facts addRow:NSLocalizedString(@"gifts.row.model", nil) text:gift.model pill:nil];
++        if (gift.pattern.length) [_facts addRow:NSLocalizedString(@"gifts.row.pattern", nil) text:gift.pattern pill:nil];
++        if (gift.backdrop.length) [_facts addRow:NSLocalizedString(@"gifts.row.backdrop", nil) text:gift.backdrop pill:nil];
++    }
+     BOOL anonymous = _saved.nameHidden || _saved.fromId == 0;
+     ExteriaWeakReference *weak = _detailWeak;
+     NSString *fromText = anonymous ? NSLocalizedString(@"gifts.from.anonymous", nil) : _saved.fromName;
+@@ -570,6 +580,23 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     return button;
+ }
+ 
++- (void)larpCollect {
++    if (_working || !self.larpListing || !ExteriaFakeGiftsEnabled(self.session)) return;
++    [self setWorking:YES];
++    ExteriaStarGift *gift = _saved.gift;
++    ExteriaLoadGiftArtwork(self.media, gift, ^(NSData *art, NSData *poster, NSData *symbol) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [self setWorking:NO];
++            if (!art || !ExteriaFakeBuyCollectible(self.session, gift, art, poster, symbol)) {
++                ExteriaGiftAlert(nil, ExteriaLarpText(@"Check your balance and connection.", @"Перевірте баланс і з’єднання."));
++                return;
++            }
++            if (_changedHandler) _changedHandler();
++            [self goBack];
++        });
++    });
++}
++
+ - (void)buildButtons {
+     ExteriaStarGift *gift = _saved.gift;
+     if (_saved.canUpgrade && !gift.unique) {
+diff --git a/app/features/gifts/exteria_gift_grid_view.h b/app/features/gifts/exteria_gift_grid_view.h
+index d027443..13c38e7 100644
+--- a/app/features/gifts/exteria_gift_grid_view.h
++++ b/app/features/gifts/exteria_gift_grid_view.h
+@@ -29,11 +29,17 @@
+     NSUInteger _fromSeed;
+     NSString *_fromInitials;
+     UIImage *_localImage;
++    UIImage *_localPattern;
++    NSData *_packedArtwork;
++    NSString *_artworkKey;
+     BOOL _expressive;
+ }
+ @property (nonatomic, retain) ExteriaMedia *sticker;
+ /* a picture of the bundle that is the whole picture of the tile, for a gift the app makes itself */
+ @property (nonatomic, retain) UIImage *localImage;
++@property (nonatomic, retain) UIImage *localPattern;
++@property (nonatomic, retain) NSData *packedArtwork;
++@property (nonatomic, copy) NSString *artworkKey;
+ /* the backdrop is drawn in expressive shapes, for a gift the app makes itself */
+ @property (nonatomic, assign) BOOL expressive;
+ /* a picture to show instead of the sticker's own file, such as the thumbnail of a video */
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index e2e753c..29f2206 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -7,6 +7,7 @@
+ #import "exteria_gift_backdrop_view.h"
+ #import "exteria_gift_screen.h"
+ #import "exteria_lottie_view.h"
++#import "exteria_lite_mode.h"
+ #import "exteria_platform.h"
+ #import "exteria_theme.h"
+ 
+@@ -26,6 +27,7 @@
+ 
+ @synthesize sticker = _sticker;
+ @synthesize localImage = _localImage;
++@synthesize localPattern = _localPattern, packedArtwork = _packedArtwork, artworkKey = _artworkKey;
+ @synthesize expressive = _expressive;
+ @synthesize pictureFile = _pictureFile;
+ @synthesize title = _title;
+@@ -52,6 +54,9 @@
+ - (void)dealloc {
+     [_sticker release];
+     [_localImage release];
++    [_localPattern release];
++    [_packedArtwork release];
++    [_artworkKey release];
+     [_pictureFile release];
+     [_title release];
+     [_caption release];
+@@ -234,6 +239,7 @@
+         _backdrop.centerColor = info.backdropCenter;
+         _backdrop.edgeColor = info.backdropEdge;
+         _backdrop.patternColor = info.patternColor;
++        _backdrop.symbol = info.localPattern;
+         if (info.patternSticker) {
+             ExteriaGiftLoadPatternSymbol(media, info.patternSticker, info.patternColor, ^(UIImage *symbol) {
+                 if (token == _token) _backdrop.symbol = symbol;
+@@ -268,6 +274,14 @@
+     _poster = nil;
+     [self setNeedsLayout];
+     [self layoutIfNeeded];
++    if (info.packedArtwork && info.artworkKey.length) {
++        _poster = [[ExteriaLottieView alloc] initWithPackedData:info.packedArtwork key:info.artworkKey];
++        _poster.frame = _picture.frame;
++        [self insertSubview:_poster aboveSubview:_picture];
++        [_poster setLoaded:YES];
++        if (!ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [_poster playOnce];
++        if (_poster) return;
++    }
+     if (info.localImage) {
+         _picture.image = info.localImage;
+         return;
+diff --git a/app/features/gifts/exteria_gift_tiles.m b/app/features/gifts/exteria_gift_tiles.m
+index ab74864..a5cb640 100644
+--- a/app/features/gifts/exteria_gift_tiles.m
++++ b/app/features/gifts/exteria_gift_tiles.m
+@@ -4,6 +4,15 @@
+ #import "exteria_image_decoder.h"
+ #import "exteria_person.h"
+ #import "exteria_time.h"
++#import "exteria_visual_gram.h"
++
++static void LarpTileArtwork(ExteriaGiftTileInfo *tile, ExteriaStarGift *gift) {
++    tile.localPattern = ExteriaFakeGiftSymbol(gift);
++    if (gift.localArtwork && ExteriaFileFormatOfData(gift.localArtwork) == ExteriaFileFormatGzip) {
++        tile.packedArtwork = gift.localArtwork;
++        tile.artworkKey = gift.localRecordId;
++    }
++}
+ 
+ /* 156375 as "#156,375", the way the original client writes a gift number */
+ static NSString *ExteriaGiftNumberText(int32_t number) {
+@@ -40,6 +49,7 @@ ExteriaGiftTileInfo *ExteriaTileForSavedGift(ExteriaSavedGift *saved, BOOL mine)
+     }
+     if (saved.customImageName) tile.localImage = [UIImage imageNamed:saved.customImageName];
+     else if (gift.local) {
++        LarpTileArtwork(tile, gift);
+         UIImage *poster = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 360) : nil;
+         if (!poster) poster = gift.localArtwork ? ExteriaDecodeImage(gift.localArtwork, 360) : nil;
+         if (poster) tile.localImage = poster;
+@@ -53,6 +63,7 @@ ExteriaGiftTileInfo *ExteriaTileForCatalogGift(ExteriaStarGift *gift) {
+     ExteriaGiftTileInfo *tile = [[[ExteriaGiftTileInfo alloc] init] autorelease];
+     tile.sticker = gift.sticker;
+     if (gift.local) {
++        LarpTileArtwork(tile, gift);
+         tile.title = gift.title;
+         tile.unique = gift.unique;
+         tile.hasBackdrop = gift.hasBackdropColors;
+@@ -67,6 +78,18 @@ ExteriaGiftTileInfo *ExteriaTileForCatalogGift(ExteriaStarGift *gift) {
+         tile.dimmed = NO;
+         return tile;
+     }
++    if (gift.unique) {
++        tile.unique = YES;
++        tile.hasBackdrop = gift.hasBackdropColors;
++        tile.backdropCenter = gift.backdropCenter;
++        tile.backdropEdge = gift.backdropEdge;
++        tile.patternColor = gift.backdropPattern;
++        tile.patternSticker = gift.patternSticker;
++        tile.ribbon = ExteriaGiftNumberText(gift.number);
++        tile.starsAmount = gift.stars;
++        tile.caption = gift.model;
++        return tile;
++    }
+     if (gift.soldOut) tile.title = NSLocalizedString(@"gifts.soldout", nil);
+     else tile.starsAmount = gift.stars;
+     if (gift.limited && !gift.soldOut) tile.caption = [NSString stringWithFormat:NSLocalizedString(@"gifts.left", nil), (int)gift.remains, (int)gift.total];
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 06b31a2..fda667d 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -19,6 +19,8 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ /* LarpGram local fake layer, stored in VisualGram-local/previews-<account>-v1.plist and enabled by
+    the Fake TG Gifts switch. Nothing here talks to Telegram: no payments, no gift sending, no profile edits. */
+ BOOL ExteriaFakeGiftsEnabled(ExteriaSession *session);
++BOOL LarpPremiumEnabled(ExteriaSession *session);
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months);
+ /* sessionless check against the active account, main thread only (profile feed tiles) */
+ BOOL ExteriaFakeGiftsEnabledForActiveAccount(void);
+ 
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index aa5f19f..c0030d1 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -166,6 +166,10 @@ BOOL ExteriaFakeGiftsEnabled(ExteriaSession *session) {
+     if (!session.directory.length) return NO;
+     return VGModeEnabled(VGReadModes(session,[ExteriaSession accountIdInDirectory:session.directory]), VGModeGifts);
+ }
++BOOL LarpPremiumEnabled(ExteriaSession *session) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    return VGAccountIsActive(session, account) && VGModeEnabled(VGReadModes(session, account), VGModePremium);
++}
+ BOOL ExteriaFakeGiftsEnabledForActiveAccount(void) {
+     long long account = VGActiveAccount();
+     if (account <= 0) return NO;
+@@ -218,6 +222,7 @@ static NSMutableDictionary *VGCleanSnapshot(id candidate) {
+     if (poster) safe[@"poster"] = poster;
+     safe[@"stars"] = @([[entry objectForKey:@"stars"] longLongValue]);
+     safe[@"unique"] = @([[entry objectForKey:@"unique"] isEqual:@YES]);
++    if ([entry[@"premium"] isEqual:@YES]) safe[@"premium"] = @YES;
+     safe[@"hasGround"] = @([[entry objectForKey:@"hasGround"] isEqual:@YES]);
+     for (NSString *key in @[@"center", @"edge", @"patternColor"]) safe[key] = @([[entry objectForKey:key] unsignedIntValue]);
+     NSString *number = VGText([entry objectForKey:@"number"]);
+@@ -486,6 +491,31 @@ BOOL ExteriaFakeBuyCollectible(ExteriaSession *session, ExteriaStarGift *gift, N
+     state[@"gram"] = VGFormatUnits(current - cost);
+     return VGWrite(session, account, state);
+ }
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months) {
++    if (!LarpPremiumEnabled(session) || dialog.peerId <= 0 || dialog.kind != EXTERIA_DIALOG_USER ||
++        (months != 3 && months != 6 && months != 12)) return NO;
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    NSMutableDictionary *state = VGRead(session, account);
++    NSString *identifier = VGNewID();
++    UIImage *star = [UIImage imageNamed:@"apple-settings-premium.png"];
++    NSData *art = star ? VGData(UIImagePNGRepresentation(star), VGMaxModelBytes) : nil;
++    if (!identifier || !state || !art) return NO;
++    NSString *title = [NSString stringWithFormat:VGT(@"Premium · %ld months", @"Premium · %ld міс."), (long)months];
++    NSDictionary *record = @{@"premium":@YES, @"peer":@(dialog.peerId), @"date":[NSDate date],
++        @"id":identifier, @"fromId":@(account), @"title":title, @"catalog":@0, @"stars":@0,
++        @"animation":art, @"poster":art, @"hasGround":@YES, @"unique":@YES,
++        @"center":@0x9563ee, @"edge":@0x373281, @"patternColor":@0xf0dcff};
++    NSMutableArray *sent = [NSMutableArray arrayWithArray:state[@"sent"] ?: @[]];
++    [sent insertObject:record atIndex:0];
++    while (sent.count > VGMaxSent) [sent removeLastObject];
++    state[@"sent"] = sent;
++    return VGWrite(session, account, state);
++}
++
++static BOOL VGRecordEnabled(NSDictionary *record, NSDictionary *modes) {
++    return VGModeEnabled(modes, [record[@"premium"] boolValue] ? VGModePremium : VGModeGifts);
++}
++
+ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ownerId) {
+     exteria_gift row;
+     memset(&row, 0, sizeof(row));
+@@ -497,6 +527,14 @@ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ow
+     row.backdrop_center = [[record objectForKey:@"center"] unsignedIntValue];
+     row.backdrop_edge = [[record objectForKey:@"edge"] unsignedIntValue];
+     row.backdrop_pattern = [[record objectForKey:@"patternColor"] unsignedIntValue];
++    if (!row.has_backdrop || !(row.backdrop_center | row.backdrop_edge)) {
++        static const uint32_t colors[][2] = {{0x8659aa,0x382750},{0x397a91,0x1c344d},{0xad6854,0x502e40},{0x447f77,0x203e48}};
++        NSUInteger shade = (NSUInteger)row.catalog_id % 4;
++        row.has_backdrop = 1;
++        row.backdrop_center = colors[shade][0];
++        row.backdrop_edge = colors[shade][1];
++        row.backdrop_pattern = 0xffffff;
++    }
+     row.backdrop_text = 0xffffff;
+     row.num = [[record objectForKey:@"number"] intValue];
+     row.owner_id = ownerId > 0 && row.unique ? ownerId : 0;
+@@ -578,7 +616,7 @@ NSArray *ExteriaFakeSavedGiftsForDialog(ExteriaDialog *owner) {
+     if (owner.peerId <= 0) return @[];
+     for (NSDictionary *record in state[@"sent"] ?: @[]) {
+         if ([[record objectForKey:@"peer"] longLongValue] != owner.peerId) continue;
+-        [saved addObject:VGSavedGiftFromRecord(record, account)];
++        if (![record[@"premium"] boolValue]) [saved addObject:VGSavedGiftFromRecord(record, account)];
+     }
+     return saved;
+ }
+@@ -617,23 +655,28 @@ id ExteriaFakeSavedGiftWithRecordId(NSString *identifier, BOOL asRecipient) {
+     if (!identifier.length || ![NSThread isMainThread]) return nil;
+     long long account = VGActiveAccount();
+     NSString *directory = VGActiveDirectory();
+-    if (account <= 0 || !directory.length || !VGModeEnabled(VGReadModesAtDirectory(directory, account), VGModeGifts)) return nil;
++    if (account <= 0 || !directory.length) return nil;
++    NSDictionary *modes = VGReadModesAtDirectory(directory, account);
+     NSDictionary *state = VGReadInDirectory(directory, account);
+-    for (NSDictionary *record in state[@"sent"] ?: @[]) if ([record[@"id"] isEqual:identifier]) return VGSavedGiftFromRecord(record, account);
+-    for (NSDictionary *record in state[@"nfts"] ?: @[]) if ([record[@"id"] isEqual:identifier]) return VGSavedGiftFromRecord(record, account);
++    for (NSString *key in @[@"sent", @"nfts"]) {
++        for (NSDictionary *record in state[key]) {
++            if ([record[@"id"] isEqual:identifier] && VGRecordEnabled(record, modes)) return VGSavedGiftFromRecord(record, account);
++        }
++    }
+     return nil;
+ }
+ NSArray *ExteriaFakeChatGiftsForDialog(ExteriaDialog *owner) {
+     if (!owner || owner.peerId <= 0 || ![NSThread isMainThread]) return @[];
+     long long account = VGActiveAccount();
+     NSString *directory = VGActiveDirectory();
+-    if (account <= 0 || !directory.length || !VGModeEnabled(VGReadModesAtDirectory(directory, account), VGModeGifts)) return @[];
++    if (account <= 0 || !directory.length) return @[];
++    NSDictionary *modes = VGReadModesAtDirectory(directory, account);
+     NSDictionary *state = VGReadInDirectory(directory, account);
+     if (!state) return @[];
+     NSMutableArray *gifts = [NSMutableArray array];
+     for (NSDictionary *record in state[@"sent"] ?: @[]) {
+         if ([[record objectForKey:@"peer"] longLongValue] != owner.peerId) continue;
+-        [gifts addObject:VGSavedGiftFromRecord(record, account)];
++        if (VGRecordEnabled(record, modes)) [gifts addObject:VGSavedGiftFromRecord(record, account)];
+     }
+     return gifts;
+ }
+@@ -864,11 +907,100 @@ UIImage *LarpGramDiamond(CGFloat side) {
+ 
+ @end
+ 
++@interface LarpBalancePage : UIViewController
++@property (nonatomic, retain) ExteriaSession *accountSession;
++@property (nonatomic, retain) UILabel *amountLabel;
++@end
++
++@implementation LarpBalancePage
++- (void)dealloc {
++    [_accountSession release];
++    [_amountLabel release];
++    [super dealloc];
++}
++- (void)refreshAmount {
++    NSString *amount = ExteriaFakeGramBalance(self.accountSession) ?: @"0";
++    self.amountLabel.text = [NSString stringWithFormat:@"💎  %@ GRAM", [amount stringByReplacingOccurrencesOfString:@"." withString:VGT(@".", @",")]];
++}
++- (void)topUp {
++    ExteriaPromptText(VGT(@"Top up Gram", @"Поповнити Gram"), VGNotice(), @"100", @"100", ^(NSString *text) {
++        NSString *amount = [VGTrim(text, 28) stringByReplacingOccurrencesOfString:@"," withString:@"."];
++        if (!ExteriaFakeGramAdd(self.accountSession, amount)) ExteriaShowNotice(nil, VGError());
++        [self refreshAmount];
++    });
++}
++- (void)closeBalance {
++    if (self.navigationController.viewControllers.count > 1) [self.navigationController popViewControllerAnimated:YES];
++    else [self dismissViewControllerAnimated:YES completion:nil];
++}
++- (void)loadView {
++    UIView *root = [[[UIView alloc] initWithFrame:[UIScreen mainScreen].bounds] autorelease];
++    self.view = root;
++    root.backgroundColor = ExteriaColorScreen();
++    UIButton *close = ExteriaButton();
++    close.tag = 11;
++    [close setImage:ExteriaSymbolImage(ExteriaSymbolClose, 19, ExteriaColorTitle()) forState:UIControlStateNormal];
++    close.accessibilityLabel = NSLocalizedString(@"story.close", nil);
++    [close addTarget:self action:@selector(closeBalance) forControlEvents:UIControlEventTouchUpInside];
++    [root addSubview:close];
++    UIView *card = [[[UIView alloc] init] autorelease];
++    card.tag = 12;
++    card.clipsToBounds = YES;
++    card.layer.cornerRadius = 25;
++    CAGradientLayer *gradient = [CAGradientLayer layer];
++    gradient.colors = @[(id)[UIColor colorWithRed:0.31 green:0.21 blue:0.73 alpha:1].CGColor,
++                        (id)[UIColor colorWithRed:0.10 green:0.54 blue:0.98 alpha:1].CGColor];
++    gradient.endPoint = CGPointMake(1,1);
++    [card.layer addSublayer:gradient];
++    [root addSubview:card];
++    self.amountLabel = [[[UILabel alloc] init] autorelease];
++    self.amountLabel.textColor = [UIColor whiteColor];
++    self.amountLabel.font = ExteriaFontSemibold(25);
++    self.amountLabel.adjustsFontSizeToFitWidth = YES;
++    self.amountLabel.backgroundColor = [UIColor clearColor];
++    [card addSubview:self.amountLabel];
++    NSArray *owned = ExteriaFakeGiftableNFTs(self.accountSession);
++    ExteriaStarGift *gift = owned.firstObject;
++    UIImage *art = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 160) : nil;
++    UIImageView *stamp = [[[UIImageView alloc] initWithImage:art ?: LarpGramDiamond(44)] autorelease];
++    stamp.contentMode = UIViewContentModeScaleAspectFit;
++    stamp.tag = 13;
++    [card addSubview:stamp];
++    UIButton *add = ExteriaButton();
++    add.tag = 14;
++    add.backgroundColor = ExteriaColorAccent();
++    add.layer.cornerRadius = 25;
++    [add setTitle:VGT(@"＋ Top up", @"＋ Поповнити") forState:UIControlStateNormal];
++    [add setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [add addTarget:self action:@selector(topUp) forControlEvents:UIControlEventTouchUpInside];
++    [root addSubview:add];
++    [self refreshAmount];
++}
++- (void)viewDidLayoutSubviews {
++    [super viewDidLayoutSubviews];
++    CGRect bounds = self.view.bounds;
++    if (@available(iOS 11.0, *)) bounds = UIEdgeInsetsInsetRect(bounds, self.view.safeAreaInsets);
++    CGFloat w = MIN(440, MIN(bounds.size.width-40, (bounds.size.height-128)*1.68));
++    w = MAX(120, w);
++    UIView *card = [self.view viewWithTag:12];
++    card.frame = CGRectMake(CGRectGetMidX(bounds)-w/2, CGRectGetMidY(bounds)-w/3-6, w, w/1.68);
++    CALayer *gradient = card.layer.sublayers.firstObject;
++    gradient.frame = card.bounds;
++    self.amountLabel.frame = CGRectMake(18, w/3.36-22, w-36, 44);
++    [card viewWithTag:13].frame = CGRectMake(16, w/1.68-54, 44, 44);
++    [self.view viewWithTag:11].frame = CGRectMake(bounds.origin.x+10, bounds.origin.y, 44, 44);
++    [self.view viewWithTag:14].frame = CGRectMake(card.frame.origin.x, CGRectGetMaxY(card.frame)+12, w, 50);
++}
++@end
++
+ void ExteriaShowFakeGram(UIViewController *host, ExteriaSession *session, ExteriaMediaCache *media) {
+-    if (!host || !session || ![NSThread isMainThread]) return;
+-    ExteriaVisualGramController *page = [[[ExteriaVisualGramController alloc] initWithSession:session media:media] autorelease];
++    if (!host || !session || ![NSThread isMainThread] || !ExteriaFakeGiftsEnabled(session)) return;
++    if ([host isKindOfClass:[LarpBalancePage class]]) return;
++    (void)media;
++    LarpBalancePage *page = [[[LarpBalancePage alloc] init] autorelease];
++    page.accountSession = session;
+     UINavigationController *navigation = host.navigationController;
+-    if (navigation) {
++    if (navigation && !(navigation.topViewController == host && [host isKindOfClass:[ExteriaVisualGramController class]])) {
+         [navigation pushViewController:page animated:YES];
+         return;
+     }
+diff --git a/app/net/exteria_session_gifts.m b/app/net/exteria_session_gifts.m
+index ea8fdf1..84bb0d4 100644
+--- a/app/net/exteria_session_gifts.m
++++ b/app/net/exteria_session_gifts.m
+@@ -4,6 +4,7 @@
+ #import "exteria_star_gift.h"
+ 
+ #include "exteria_bots.h"
++#include "exteria_tl_ids.h"
+ 
+ /* the server sends the text of a gift note as is, so the limit is the core's */
+ @implementation ExteriaSession (Gifts)
+@@ -23,6 +24,44 @@
+     }];
+ }
+ 
++- (void)larpListings:(long long)catalogId offset:(NSString *)offset completion:(void (^)(NSArray *, NSString *, NSString *))completion {
++    void (^done)(NSArray *, NSString *, NSString *) = [completion copy];
++    [self invokeBuilt:^exteria_status(exteria_arena *arena, exteria_tl_value **request) {
++        *request = exteria_tl_new_obj(arena, "payments.getResaleStarGifts");
++        if (!*request) return EXTERIA_E_NOMEM;
++        exteria_status status = exteria_tl_set_i64(arena, *request, "gift_id", catalogId);
++        if (status == EXTERIA_OK) status = exteria_tl_set_str(arena, *request, "offset", offset.UTF8String ?: "");
++        if (status == EXTERIA_OK) status = exteria_tl_set_flag(*request, "stars_only");
++        if (status == EXTERIA_OK) status = exteria_tl_set_flag(*request, "sort_by_price");
++        return status == EXTERIA_OK ? exteria_tl_set_i32(arena, *request, "limit", 48) : status;
++    } handler:^(const exteria_mt_rpc_result *result) {
++        NSMutableArray *items = [NSMutableArray array];
++        NSString *error = result->status == EXTERIA_OK ? nil : ExteriaRpcErrorName(result);
++        const exteria_tl_value *list = error ? NULL : exteria_tl_get(result->value, "gifts");
++        if (!error && (!list || list->kind != EXTERIA_TL_V_VEC)) error = @"INTERNAL";
++        NSString *next = nil;
++        if (!error) {
++            for (uint32_t i = 0; i < list->u.vec.count; ++i) {
++                const exteria_tl_value *item = list->u.vec.items[i];
++                exteria_gift row;
++                if (exteria_gift_read(item, &row) != EXTERIA_OK || !row.unique || row.catalog_id != catalogId) continue;
++                const exteria_tl_value *prices = exteria_tl_get(item, "resell_amount");
++                if (!prices || prices->kind != EXTERIA_TL_V_VEC) continue;
++                for (uint32_t j = 0; j < prices->u.vec.count; ++j) {
++                    const exteria_tl_value *price = prices->u.vec.items[j];
++                    if (exteria_tl_is(price, EXTERIA_TL_ID_starsAmount)) exteria_tl_get_i64(price, "amount", &row.stars);
++                }
++                if (row.stars > 0) [items addObject:[ExteriaStarGift giftWithRow:&row]];
++            }
++            const uint8_t *bytes = NULL;
++            size_t length = 0;
++            if (exteria_tl_get_bytes(result->value, "next_offset", &bytes, &length) == EXTERIA_OK && length && length < 1024)
++                next = [[[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] autorelease];
++        }
++        [self deliverMain:^{ done(items, next, error); [done release]; }];
++    }];
++}
++
+ - (void)loadGiftCatalog:(ExteriaListCompletion)completion {
+     ExteriaListCompletion done = [completion copy];
+     [self invokeBuilt:^exteria_status(exteria_arena *arena, exteria_tl_value **request) {
+diff --git a/app/net/exteria_star_gift.h b/app/net/exteria_star_gift.h
+index 77fb485..3027726 100644
+--- a/app/net/exteria_star_gift.h
++++ b/app/net/exteria_star_gift.h
+@@ -166,6 +166,7 @@ typedef void (^ExteriaSavedGiftsCompletion)(NSArray *gifts, NSInteger total, NSS
+ 
+ /* ExteriaStarGift items that can be sent, the ones that sold out last */
+ - (void)loadGiftCatalog:(ExteriaListCompletion)completion;
++- (void)larpListings:(long long)catalogId offset:(NSString *)offset completion:(void (^)(NSArray *, NSString *, NSString *))completion;
+ /* one page of the gifts on the profile of a user, newest first; offset is nil for the first page and the previous nextOffset
+    after that, which is nil on the last page */
+ - (void)loadSavedGiftsOfDialog:(ExteriaDialog *)dialog offset:(NSString *)offset completion:(ExteriaSavedGiftsCompletion)completion;
+diff --git a/app/ui/shared/exteria_theme.m b/app/ui/shared/exteria_theme.m
+index 7895c25..cb6ead5 100644
+--- a/app/ui/shared/exteria_theme.m
++++ b/app/ui/shared/exteria_theme.m
+@@ -365,7 +365,16 @@ UIColor *ExteriaColorMuted(void) { if (ExteriaThemeIsOLED()) return ExteriaRGB(1
+ UIColor *ExteriaColorBadgeRed(void) { UIColor *color = !ExteriaClassic ? ExteriaImportedThemeColor("list.destructive") : nil; return color ? color : [UIColor colorWithRed:230 / 255.0 green:62 / 255.0 blue:72 / 255.0 alpha:1]; }
+ UIColor *ExteriaColorQrPaper(void) { return ExteriaRGB(244, 236, 251); }
+ UIColor *ExteriaColorBubbleOut(void) { if (ExteriaThemeIsOLED()) return ExteriaAccentRGB(78, 43, 122); if (!ExteriaClassic) { UIColor *color = ExteriaImportedThemeColor("chat.message.outgoing.bubble.withWp.bg"); if (color) return color; } if (ExteriaClassic) return ExteriaDark ? ExteriaSurfaceRGB(65, 51, 84) : ExteriaSurfaceRGB(235, 225, 249); return ExteriaDark ? ExteriaAccentRGB(124, 70, 196) : ExteriaAccentRGB(139, 80, 214); }
+-UIColor *ExteriaColorBubbleIn(void) { if (ExteriaThemeIsOLED()) return ExteriaSurfaceRGB(32, 32, 32); if (!ExteriaClassic) { UIColor *color = ExteriaImportedThemeColor("chat.message.incoming.bubble.withWp.bg"); if (color) return color; } if (ExteriaClassic) return ExteriaDark ? ExteriaSurfaceRGB(54, 47, 68) : ExteriaSurfaceRGB(255, 255, 255); return ExteriaDark ? ExteriaSurface(0.14, 0.125, 0.2, 0.94) : ExteriaSurface(1, 1, 1, 0.96); }
++UIColor *ExteriaColorBubbleIn(void) {
++    if (ExteriaThemeIsApple() && ExteriaDark) return ExteriaSurface(0.17, 0.135, 0.205, 0.93);
++    if (ExteriaThemeIsOLED()) return ExteriaSurfaceRGB(32, 32, 32);
++    if (!ExteriaClassic) {
++        UIColor *color = ExteriaImportedThemeColor("chat.message.incoming.bubble.withWp.bg");
++        if (color) return color;
++    }
++    if (ExteriaClassic) return ExteriaDark ? ExteriaSurfaceRGB(54, 47, 68) : ExteriaSurfaceRGB(255, 255, 255);
++    return ExteriaDark ? ExteriaSurface(0.14, 0.125, 0.2, 0.94) : ExteriaSurface(1, 1, 1, 0.96);
++}
+ UIColor *ExteriaColorBubbleCapsule(void) { if (ExteriaThemeIsOLED() || (ExteriaThemeIsApple() && ExteriaThemeIsDark())) return [UIColor colorWithWhite:0 alpha:0.5]; return ExteriaSurface(0.12, 0.1, 0.18, 0.5); }
+ 
+ void ExteriaThemePreviewColors(BOOL classic, BOOL dark, UIColor **incoming, UIColor **outgoing, UIColor **incomingText, UIColor **outgoingText) {
+diff --git a/app/ui/shared/exteria_wallpaper.m b/app/ui/shared/exteria_wallpaper.m
+index 2a1183b..0790520 100644
+--- a/app/ui/shared/exteria_wallpaper.m
++++ b/app/ui/shared/exteria_wallpaper.m
+@@ -711,9 +711,7 @@ static UIImage *ExteriaAppleWallpaperImage(BOOL dark, BOOL shifted) {
+ 
+ void ExteriaApplyAppleWallpaper(UIImageView *view, BOOL dark) {
+     view.backgroundColor = dark ? [UIColor blackColor] : [UIColor whiteColor];
+-    /* Stock Night is pure black, not the old blue-toned bitmap. User-owned
+-       local and per-chat wallpaper overlays are applied by their existing callers. */
+-    view.image = dark ? nil : ExteriaAppleWallpaperImage(NO, NO);
++    view.image = dark ? [UIImage imageNamed:@"chat_bg_oled.jpg"] : ExteriaAppleWallpaperImage(NO, NO);
+     view.contentMode = UIViewContentModeScaleAspectFill;
+     view.clipsToBounds = YES;
+ }

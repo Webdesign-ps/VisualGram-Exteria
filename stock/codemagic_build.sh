@@ -1,0 +1,149 @@
+#!/bin/bash
+# This file is sourced into the single trusted provider script shell.
+# Codemagic imports its secure group at job scope. Keep the two inputs shell-local
+# before ANY child process; the provider itself is trusted throughout the job.
+set +x
+set +a
+unset vg_app_id vg_app_hash
+vg_app_id="${EXTERIA_API_ID-}"
+vg_app_hash="${EXTERIA_API_HASH-}"
+unset EXTERIA_API_ID EXTERIA_API_HASH
+set -euo pipefail
+umask 077
+export PYTHONDONTWRITEBYTECODE=1
+export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# No dynamic provider IDs enter a shell path or command. Enforce the immutable
+# parent and exactly the 3 new provider files, with no other app/source changes.
+[[ "${CM_BRANCH-}" == main && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
+[[ -n "${CM_BUILD_STARTED_BY-}" ]]
+case "${CM_WORKFLOW_NAME-}" in
+    visualgram-exteria-arm64|'VisualGram Exteria - private IPA') ;;
+    *) exit 2 ;;
+esac
+shopt -s nocasematch
+[[ "${CM_REPO_SLUG-}" == Webdesign-ps/VisualGram-Exteria ]]
+shopt -u nocasematch
+[[ "${CM_COMMIT-}" =~ ^[a-f0-9]{40}$ ]]
+cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
+root="$(pwd -P)"
+PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
+[[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
+parent=b417696e37a34d29e17cbb39c3f9282599c0f88b
+[[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'A\tcodemagic.yaml\nA\tstock/codemagic_build.sh\nA\tstock/codemagic_receipt.py' ]]
+[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+printf '%s  %s\n' '0b0adf6725c41f5a8f55d82a4d0e8e943387f183446805abebb5e34f64bfe833' stock/source-lock.json | shasum -a 256 -c >/dev/null
+python3 -B - <<'PY'
+import json,os,re,subprocess
+from urllib.parse import urlparse
+from pathlib import Path
+v=json.loads(Path('stock/source-lock.json').read_bytes())
+assert v["fork_commit"]=="e225d5aee081f7dcd319124460586d60853d06ee"
+assert v["source_tree"]=="4d3c5439e3e20ba97e7a2c102983d2fd173ee3ff"
+# Validate remote ownership without printing any clone authentication URL.
+remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
+if remote.startswith("git@github.com:"):
+    path=remote.removeprefix("git@github.com:")
+else:
+    u=urlparse(remote)
+    assert u.scheme in {"https","ssh"} and u.hostname=="github.com"
+    path=u.path.lstrip("/")
+assert path.removesuffix(".git").casefold()=="webdesign-ps/visualgram-exteria"
+PY
+[[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]]
+test -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
+test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
+test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.5
+[[ ! -e "$root/visualgram-encrypted" ]]
+work="$(mktemp -d "${TMPDIR:-/tmp}/vg-codemagic.XXXXXXXX")"
+trap 'set +x; unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH; rm -rf -- "$work"' EXIT
+log="$work/full-private-build.log"
+: > "$log"
+if ! bash stock/install_age.sh "$work" stock/age-recipient.txt stock/age-recipient.sha256 >>"$log" 2>&1; then
+    echo 'Encryption preflight failed; no plaintext output or application credentials used.' >&2
+    exit 2
+fi
+echo 'Reviewed repository, Xcode 26.6, iOS 26.5 SDK, and encrypted delivery verified.'
+
+# Supply only missing build tools from exact official releases, before any
+# application credential is exported to a child process.
+ensure_tools() {
+    export PATH="$work/tools/bin:$PATH"
+    mkdir -p "$work/tools/bin" || return 1
+    if ! cargo --version >/dev/null 2>&1 || ! rustc --version >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 \
+           https://static.rust-lang.org/rustup/archive/1.29.4/aarch64-apple-darwin/rustup-init -o "$work/tools/rustup-init" || return 1
+        printf '%s  %s\n' '217d1f3386b158fa54c14e234bf59b060abfb955d511e2603e94ace0467796f8' "$work/tools/rustup-init" | shasum -a 256 -c || return 1
+        chmod 0700 "$work/tools/rustup-init" || return 1
+        export CARGO_HOME="$work/tools/cargo" RUSTUP_HOME="$work/tools/rustup"
+        "$work/tools/rustup-init" -y --no-modify-path --profile minimal --default-toolchain 1.100.1 || return 1
+        export PATH="$CARGO_HOME/bin:$PATH"
+    fi
+    if ! pkg-config --version >/dev/null 2>&1; then
+        if pkgconf --version >/dev/null 2>&1; then
+            ln -s "$(command -v pkgconf)" "$work/tools/bin/pkg-config" || return 1
+        else
+            curl --proto '=https' --tlsv1.2 -fsSL --max-time 120 \
+              https://github.com/pkgconf/pkgconf/releases/download/pkgconf-3.0.11/pkgconf-3.0.11.tar.xz -o "$work/tools/pkgconf-3.0.11.tar.xz" || return 1
+            printf '%s  %s\n' 'd0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4' "$work/tools/pkgconf-3.0.11.tar.xz" | shasum -a 256 -c || return 1
+            tar -xf "$work/tools/pkgconf-3.0.11.tar.xz" -C "$work/tools" || return 1
+            (cd "$work/tools/pkgconf-3.0.11" && ./configure --prefix="$work/tools" --disable-shared && make -j4 && make install) || return 1
+            test -x "$work/tools/bin/pkgconf" || return 1
+            if [[ ! -e "$work/tools/bin/pkg-config" ]]; then
+                ln -s "$work/tools/bin/pkgconf" "$work/tools/bin/pkg-config" || return 1
+            fi
+        fi
+    fi
+    cargo --version && rustc --version && pkg-config --version
+}
+# Keep all native stdout/stderr private. Report only the completed stage.
+result=failure
+stage=bootstrap
+if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
+    stage=tools
+    if ensure_tools >>"$log" 2>&1; then
+        stage=preflight
+        if bash stock/build_macos.sh deps "$work/source" "$work/cache" >>"$log" 2>&1; then
+            echo 'All public dependencies and native source preflight passed.'
+            stage=credentials
+            # Validate and actually expose the two shell-local values only here.
+            if [[ "$vg_app_id" =~ ^[1-9][0-9]{0,9}$ && "$vg_app_hash" =~ ^[a-f0-9]{32}$ &&
+                  "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
+                stage=package
+                if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
+                    VISUALGRAM_AUDITED_SOURCE_SHA=e225d5aee081f7dcd319124460586d60853d06ee \
+                    bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
+                    result=success
+                fi
+            else
+                printf 'Required secure application credentials missing or malformed; no package started.\n' >>"$log"
+            fi
+        fi
+    fi
+fi
+unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
+if [[ -s "$work/cache/stock-private-build.log" ]]; then
+    cat "$work/cache/stock-private-build.log" >>"$log"
+fi
+# An invalid SDK or corrupt package is not deliverable; encrypt diagnostic instead.
+if [[ "$result" == success ]] && ! PYTHONPATH="$root/stock" python3 -B - \
+    "$work/cache/VisualGram-Exteria.ipa" >>"$log" 2>&1 <<'PY'
+from pathlib import Path
+import sys
+from codemagic_receipt import require_sdk
+require_sdk(Path(sys.argv[1]))
+PY
+then
+    result=failure
+    stage=package
+fi
+if ! python3 -B stock/codemagic_receipt.py "$work/age" "$work" "$root/visualgram-encrypted" "$result" "$stage" >>"$log" 2>&1; then
+    # Never upload a partial envelope or raw intermediate.
+    rm -rf -- "$root/visualgram-encrypted"
+    echo 'Encrypted delivery failed; no unencrypted artifacts exported.' >&2
+    exit 2
+fi
+echo "Encrypted result ready; stage=$stage, result=$result."
+[[ "$result" == success ]]

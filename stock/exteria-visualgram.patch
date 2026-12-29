@@ -1,3 +1,16 @@
+diff --git a/app/features/auth/exteria_welcome_controller.m b/app/features/auth/exteria_welcome_controller.m
+index b130a3cd16f5b10916b049156c6416683d679a59..a445c486f2994ffc66319de45f64bd7f6eb5fd14 100644
+--- a/app/features/auth/exteria_welcome_controller.m
++++ b/app/features/auth/exteria_welcome_controller.m
+@@ -316,7 +316,7 @@ static UILabel *ExteriaWelcomeLabel(UIColor *color, NSInteger lines) {
+     [center addObserver:self selector:@selector(probeNetwork) name:UIApplicationDidBecomeActiveNotification object:nil];
+     [self refreshPlayback];
+     [self probeNetwork];
+-    [self performSelector:@selector(greetSenko) withObject:nil afterDelay:SENKO_GREETING_DELAY];
++    /* No promotional greeting for another app in this fork. */
+ }
+ 
+ - (void)viewWillDisappear:(BOOL)animated {
 diff --git a/app/features/bots/exteria_suggestion_panel.m b/app/features/bots/exteria_suggestion_panel.m
 index f38cb8929bfa114894e56b1ddd1e7ef3009ef81f..df6475689e3ea194be5b459ce620fcd48ab00f74 100644
 --- a/app/features/bots/exteria_suggestion_panel.m
@@ -60,7 +73,7 @@ index db2e21af829325523eee1385fad0afdf3cea0537..41b40f98c0da6459b7b54a98896e1e71
      }] autorelease];
      menu.opensFromLeft = ExteriaThemeIsApple();
 diff --git a/app/features/chats/exteria_profile_controller.m b/app/features/chats/exteria_profile_controller.m
-index 37245267632bb471cfec9919c154bcf9d2adfcb6..7caad1490078b326bda240986eade218f213704e 100644
+index 37245267632bb471cfec9919c154bcf9d2adfcb6..ca3a6f4a482e65954050259a91bd684d12dfcb43 100644
 --- a/app/features/chats/exteria_profile_controller.m
 +++ b/app/features/chats/exteria_profile_controller.m
 @@ -13,6 +13,7 @@
@@ -71,19 +84,152 @@ index 37245267632bb471cfec9919c154bcf9d2adfcb6..7caad1490078b326bda240986eade218
  #import "exteria_profile_identity_view.h"
  #import "exteria_profile_action.h"
  #import "exteria_chat_settings.h"
-@@ -1019,8 +1020,10 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+@@ -94,6 +95,8 @@
+     ExteriaProfileHeroView *_hero;
+     ExteriaUserAction *_settingsAction;
+     ExteriaInfoCardView *_info;
++    ExteriaVisualGramProfileView *_localPreview, *_localGifts;
++    UILabel *_realGiftsLabel;
+     ExteriaActivityIndicator *_spinner;
+     ExteriaPillTabsView *_tabs;
+     UILabel *_empty;
+@@ -251,6 +254,7 @@
+ 
+ - (void)dealloc {
+     [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaChatSettingsDidChangeNotification object:nil];
++    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaVisualGramDidChangeNotification object:_session];
+     [_weak clear];
+     [_weak release];
+     _grid.delegate = nil;
+@@ -286,6 +290,7 @@
+     [_settingsAction release];
+     for (int i = 0; i < 3; ++i) [_feeds[i] release];
+     [_info release];
++    [_localPreview release]; [_localGifts release]; [_realGiftsLabel release];
+     [_spinner release];
+     _folderBar.delegate = nil;
+     [_folderBar release];
+@@ -370,12 +375,22 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+     ExteriaWeakReference *infoMe = _weak;
+     _info.copyHandler = ^{ [(ExteriaProfileController *)infoMe.target toast:NSLocalizedString(@"profile.copied", nil)]; };
+     [_head addSubview:_info];
++    _localPreview = [[ExteriaVisualGramProfileView alloc] initWithFrame:CGRectZero];
++    ExteriaWeakReference *localMe = _weak;
++    _localPreview.openHandler = ^{ [(ExteriaProfileController *)localMe.target openVisualGram]; };
++    [_head addSubview:_localPreview];
+ 
+     _tabs = [[ExteriaPillTabsView alloc] initWithTitles:[NSArray arrayWithObjects:NSLocalizedString(@"profile.tab.stories", nil),
+                                                          NSLocalizedString(@"profile.tab.archive", nil), NSLocalizedString(@"gifts.title", nil), nil]];
+     ExteriaWeakReference *me = _weak;
+     _tabs.changeHandler = ^(NSUInteger index) { [(ExteriaProfileController *)me.target selectTab:index]; };
+     [_head addSubview:_tabs];
++    _localGifts=[[ExteriaVisualGramProfileView alloc] initWithFrame:CGRectZero giftsOnly:YES];
++    _localGifts.active=NO; _localGifts.openHandler=^{ [(ExteriaProfileController *)localMe.target openVisualGram]; };
++    _localGifts.openGiftHandler=^(NSString *identifier){ [(ExteriaProfileController *)localMe.target openLocalGift:identifier]; };
++    [_head addSubview:_localGifts];
++    _realGiftsLabel=ExteriaProfileLabel(ExteriaColorSecondary(),ExteriaFontSemibold(13),ExteriaTextAlignmentLeft);
++    _realGiftsLabel.text=NSLocalizedString(@"larp.real.gifts",nil); _realGiftsLabel.hidden=YES; [_head addSubview:_realGiftsLabel];
+     _empty = ExteriaProfileLabel(ExteriaColorSecondary(), ExteriaFontRegular(15), ExteriaTextAlignmentCenter);
+     _empty.numberOfLines = 0;
+     [_head addSubview:_empty];
+@@ -451,6 +466,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(chatSettingsChanged) name:ExteriaChatSettingsDidChangeNotification object:nil];
++    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(localPreviewChanged:) name:ExteriaVisualGramDidChangeNotification object:_session];
+     [self refreshOwnStatus];
+     [self loadProfile];
+     [self selectTab:0];
+@@ -461,9 +477,24 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+     if (_person) [self refreshProfile];
+ }
+ 
++- (void)refreshLocalPreview {
++    [_localPreview refreshWithSession:_session displayedUserId:_person.userId];
++    _localGifts.active=(_tab==2); [_localGifts refreshWithSession:_session displayedUserId:_person.userId];
++    [self layoutHead];
++}
++- (void)localPreviewChanged:(NSNotification *)note { (void)note; [self refreshLocalPreview]; }
++- (void)openVisualGram { [self openLocalGift:nil]; }
++- (void)openLocalGift:(NSString *)identifier {
++    if (!ExteriaVisualGramOwnProfile(_session,_person.userId)) return;
++    ExteriaVisualGramController *page=[[[ExteriaVisualGramController alloc] initWithSession:_session media:_media] autorelease];
++    page.initialLocalGiftIdentifier=identifier;
++    [self.navigationController pushViewController:page animated:YES];
++}
++
+ - (void)viewWillAppear:(BOOL)animated {
+     [super viewWillAppear:animated];
+     [self refreshOwnStatus];
++    [self refreshLocalPreview];
+     /* a story seen or a gift hidden while away shows on coming back */
+     if (_person) [self refreshCurrentFeed];
+     /* the public photo is set and removed on the privacy page, so the full profile is asked again to show it without a reopen */
+@@ -575,7 +606,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+     [_info setStarsBalance:_starsImage caption:NSLocalizedString(@"profile.stars", nil)];
+     _music.savedTrack = _full.music;
+     [self refreshChannelCard];
+-    [self layoutHead];
++    [self refreshLocalPreview];
+ }
+ 
+ /* a status that is an animation (tgs, or a video sticker) is fetched once and plays in place of its still picture; a plain one stays as it is drawn. The same
+@@ -771,6 +802,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+ 
+ - (void)selectTab:(NSUInteger)tab {
+     _tab = tab;
++    _localGifts.active=(tab==2);
+     _tabs.selectedIndex = tab;
+     _send.hidden = tab != 2;
+     [_grid setTiles:[[self feedForTab:tab] tiles]];
+@@ -910,9 +942,18 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+         _info.frame = CGRectMake(x, y, contentWidth, height);
+         y += height + GAP;
+     }
++    CGFloat localHeight = [_localPreview heightForWidth:contentWidth];
++    if (localHeight > 0) { _localPreview.frame = CGRectMake(x, y, contentWidth, localHeight); y += localHeight + GAP; }
++    else _localPreview.frame = CGRectZero;
+     y += 4;
+     _tabs.frame = CGRectMake(x, y, contentWidth, 40);
+     y += 40 + 12;
++    CGFloat localGiftsHeight=(_tab==2) ? [_localGifts heightForWidth:contentWidth] : 0;
++    _realGiftsLabel.hidden=localGiftsHeight==0;
++    if (localGiftsHeight>0) {
++        _localGifts.frame=CGRectMake(x,y,contentWidth,localGiftsHeight); y+=localGiftsHeight+GAP;
++        _realGiftsLabel.frame=CGRectMake(x+8,y,contentWidth-16,22); y+=38;
++    } else { _localGifts.frame=CGRectZero; }
+     CGFloat folders = _tab == 2 ? [_folderBar height] : 0;
+     _folderBar.hidden = folders == 0;
+     _folderBar.frame = CGRectMake(x, y - 12, contentWidth, folders);
+@@ -927,6 +968,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+         if (_heroMoving) [_grid setHeaderViewAnimated:_head];
+         else _grid.headerView = _head;
+     }
++    [_localPreview updateVisibleArtwork]; [_localGifts updateVisibleArtwork];
+ }
+ 
+ - (void)viewDidLayoutSubviews {
+@@ -964,6 +1006,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+ 
+ /* the plain "profile" title gives way to the name once the head has scrolled up */
+ - (void)giftGrid:(ExteriaGiftGridView *)grid didScrollToOffset:(CGFloat)offset {
++    [_localPreview updateVisibleArtwork]; [_localGifts updateVisibleArtwork];
+     /* a pull of the list down past its top takes the wide photo away */
+     [self heroFollowsPull:-(offset + _grid.topInset)];
+     CGFloat limit = 140;
+@@ -1019,8 +1062,10 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
      BOOL ghost = ExteriaChatFlagGet(ExteriaChatFlagGhostOffline);
      BOOL hasPhoto = _person.photo != nil;
      NSMutableArray *titles = [NSMutableArray array];
 -    ExteriaSymbol symbols[4];
 +    ExteriaSymbol symbols[5];
      NSUInteger count = 0;
-+    [titles addObject:@"VisualGram"];
++    [titles addObject:@"LarpGram"];
 +    symbols[count++] = ExteriaSymbolGift;
      if (hasLink) {
          [titles addObject:NSLocalizedString(@"profile.qr.copy", nil)];
          symbols[count++] = ExteriaSymbolLink;
-@@ -1039,8 +1042,12 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+@@ -1039,8 +1084,11 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
      ExteriaPopupMenu *menu = [[[ExteriaPopupMenu alloc] initWithTitles:titles symbols:symbols
                                                                handler:^(NSUInteger index) {
          ExteriaProfileController *profile = me.target;
@@ -92,14 +238,13 @@ index 37245267632bb471cfec9919c154bcf9d2adfcb6..7caad1490078b326bda240986eade218
 +        if (!profile) return;
 +        NSUInteger at = 1;
 +        if (index == 0) {
-+            ExteriaVisualGramController *page = [[[ExteriaVisualGramController alloc] initWithSession:profile->_session media:profile->_media] autorelease];
-+            [profile.navigationController pushViewController:page animated:YES];
++            [profile openVisualGram];
 +        } else if (hasLink && index == at++) [profile copyLink];
          else if (ghost && index == at++) [profile peekOnline];
          else if (hasPhoto && index == at++) [profile confirmDeletePhoto];
          else [profile confirmSignOut];
 diff --git a/app/features/chats/exteria_settings_controller.m b/app/features/chats/exteria_settings_controller.m
-index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..b9c35321967d880f928d3a7100a48596f7141e5b 100644
+index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..2e85e676e5ee46b1772f4ec615034bcf1aff38a8 100644
 --- a/app/features/chats/exteria_settings_controller.m
 +++ b/app/features/chats/exteria_settings_controller.m
 @@ -4,6 +4,7 @@
@@ -119,17 +264,19 @@ index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..b9c35321967d880f928d3a7100a48596
      NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
  #if defined(__arm64__)
      NSString *architecture = @"arm64";
-@@ -503,18 +502,24 @@ static NSString *const ExteriaDevicesCountKey = @"exteria.devices.count";
+@@ -502,19 +501,25 @@ static NSString *const ExteriaDevicesCountKey = @"exteria.devices.count";
+     NSString *architecture = @"armv7";
  #endif
      NSString *version = [NSString stringWithFormat:NSLocalizedString(@"settings.version.line", nil), [info objectForKey:@"CFBundleShortVersionString"], architecture];
-     version = [version stringByAppendingString:@"\nuse senko by sqmrak btw"];
+-    version = [version stringByAppendingString:@"\nuse senko by sqmrak btw"];
 -    ExteriaSettingsSection *list = [ExteriaSettingsSection sectionWithHeader:nil footer:version rows:[NSArray arrayWithObjects:account, chats, stickers, privacy, passcode, notifications, data, folders, devices, power, update, language, nil]];
++    version = [version stringByAppendingString:@"\nLarpGram by 4erta"];
 +    ExteriaSettingsSection *list = [ExteriaSettingsSection sectionWithHeader:nil footer:version rows:[NSArray arrayWithObjects:account, chats, stickers, privacy, passcode, notifications, data, folders, devices, power, language, nil]];
      list.centerFooter = YES;
      NSMutableArray *sections = [NSMutableArray array];
      ExteriaSettingsSection *accounts = [self otherAccountsSection];
      if (accounts) [sections addObject:accounts];
-+    ExteriaSettingsRow *visual = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolGift tone:ExteriaSettingsTonePurple title:@"VisualGram"
++    ExteriaSettingsRow *visual = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolGift tone:ExteriaSettingsTonePurple title:@"LarpGram"
 +        subtitle:ExteriaVisualGramSubtitle() value:nil tap:^{
 +        ExteriaSettingsController *me = weak.target;
 +        if (me) [me push:[[[ExteriaVisualGramController alloc] initWithSession:me->_session media:me->_media] autorelease]];
@@ -154,7 +301,7 @@ index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..b9c35321967d880f928d3a7100a48596
 +        ExteriaSettingsController *me = weak.target;
 +        if (me) [me push:[[[ExteriaVisualGramController alloc] initWithSession:me->_session media:me->_media] autorelease]];
 +    };
-+    ENTRY(@"VisualGram", nil, ExteriaSymbolGift, ExteriaSettingsTonePurple, openVisual);
++    ENTRY(@"LarpGram", nil, ExteriaSymbolGift, ExteriaSettingsTonePurple, openVisual);
      NSString *lookKeys[] = {@"look.layout.header", @"look.avatar.corners", @"look.stories", @"look.hidesearch", @"look.title", @"look.senderavatars", @"look.snow", @"look.foxes", @"look.folders.header", @"look.cards.radius"};
      for (size_t i = 0; i < sizeof(lookKeys) / sizeof(lookKeys[0]); ++i) ENTRY(NSLocalizedString(lookKeys[i], nil), [NSArray arrayWithObject:look], ExteriaSymbolGear, blue, openLook);
      NSString *chats = NSLocalizedString(@"settings.chats", nil);
@@ -173,7 +320,7 @@ index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..b9c35321967d880f928d3a7100a48596
      ENTRY(NSLocalizedString(@"settings.signout", nil), nil, ExteriaSymbolLogout, ExteriaSettingsToneRed, ^{ [(ExteriaSettingsController *)weak.target confirmSignOut]; });
  #undef ENTRY
 diff --git a/app/features/classic/exteria_classic_profile_controller.m b/app/features/classic/exteria_classic_profile_controller.m
-index 1d7621b69a46390990ad6c289abd380e7007c922..ffc2e62e1900b21e86c25010578cf8e3fb608fca 100644
+index 1d7621b69a46390990ad6c289abd380e7007c922..f2501380cd02913d68553f8148f2b920191694ed 100644
 --- a/app/features/classic/exteria_classic_profile_controller.m
 +++ b/app/features/classic/exteria_classic_profile_controller.m
 @@ -2,6 +2,7 @@
@@ -184,32 +331,139 @@ index 1d7621b69a46390990ad6c289abd380e7007c922..ffc2e62e1900b21e86c25010578cf8e3
  #import "exteria_text_filter.h"
  
  #import "exteria_avatar_view.h"
-@@ -746,7 +747,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+@@ -325,6 +326,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     ExteriaClassicProfileAction *_settingsAction;
+     ExteriaProfileDetails *_details;
+     ExteriaClassicMusicPlate *_musicPlate;
++    ExteriaVisualGramProfileView *_localPreview;
+     UIActivityIndicatorView *_spinner;
+     BOOL _working;
+     void (^_signOutHandler)(void (^)(NSString *));
+@@ -504,6 +506,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     [_weak release];
+     /* a tab nobody opened has no view, and asking for it here would load one while the controller is being freed */
+     [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaChatSettingsDidChangeNotification object:nil];
++    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaVisualGramDidChangeNotification object:_session];
+     if ([self isViewLoaded]) {
+         self.tableView.delegate = nil;
+         self.tableView.dataSource = nil;
+@@ -528,6 +531,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     [_settingsAction release];
+     [_details release];
+     [_musicPlate release];
++    [_localPreview release];
+     [_spinner release];
+     [super dealloc];
+ }
+@@ -535,6 +539,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(chatSettingsChanged) name:ExteriaChatSettingsDidChangeNotification object:nil];
++    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(localPreviewChanged:) name:ExteriaVisualGramDidChangeNotification object:_session];
+     UITableView *table = self.tableView;
+     ExteriaClassicStyleTable(table);
+     UIView *header = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, HEADER_HEIGHT)] autorelease];
+@@ -578,6 +583,9 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     _musicPlate.media = _media;
+     [_musicPlate addTarget:self action:@selector(openMusic) forControlEvents:UIControlEventTouchUpInside];
+     [header addSubview:_musicPlate];
++    _localPreview = [[ExteriaVisualGramProfileView alloc] initWithFrame:CGRectZero];
++    ExteriaWeakReference *localMe = _weak;
++    _localPreview.openHandler = ^{ [(ExteriaClassicProfileController *)localMe.target openVisualGram]; };
+     header.frame = CGRectMake(0, 0, table.bounds.size.width, [self layoutBlocksBelow:HEADER_HEIGHT width:table.bounds.size.width]);
+     table.tableHeaderView = header;
+     _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+@@ -594,6 +602,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+ 
+ /* the screen's own swipes: a pull down opens the photo wide, a longer one opens the photos, and scrolling up closes the wide photo */
+ - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
++    [_localPreview updateVisibleArtwork];
+     CGFloat pull = -(scrollView.contentOffset.y + scrollView.contentInset.top);
+     if ([self holdsPullWhileOpening:pull]) return;
+     if (!_hero) {
+@@ -655,6 +664,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     _avatar.seed = (NSUInteger)(_person.userId % 1000003);
+     [_avatar setPhoto:_person.photo cache:_avatars];
+     [self rebuildInfo];
++    [self refreshLocalPreview];
+ }
+ 
+ - (void)loadProfile {
+@@ -687,8 +697,19 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
+     }];
+ }
+ 
++- (void)refreshLocalPreview {
++    [_localPreview refreshWithSession:_session displayedUserId:_person.userId];
++    [self.tableView reloadData];
++}
++- (void)localPreviewChanged:(NSNotification *)note { (void)note; [self refreshLocalPreview]; }
++- (void)openVisualGram {
++    if (!ExteriaVisualGramOwnProfile(_session,_person.userId)) return;
++    ExteriaVisualGramController *page = [[[ExteriaVisualGramController alloc] initWithSession:_session media:_media] autorelease];
++    [self.navigationController pushViewController:page animated:YES];
++}
+ - (void)viewWillAppear:(BOOL)animated {
+     [super viewWillAppear:animated];
++    [self refreshLocalPreview];
+     /* the public photo is set and removed on the privacy page, so the full profile is asked again to show it without a reopen */
+     [self loadFull];
+ }
+@@ -746,7 +767,7 @@ static UIFont *ExteriaClassicInfoCaptionFont(void) { return [UIFont systemFontOf
  }
  
  /* sections: the phone and the bio, the stories and gifts, the way out; the photo, the profile and the settings are the blocks of the header */
 -enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
-+enum { SectionInfo, SectionLists, SectionVisualGram, SectionSignOut, SectionCount };
++enum { SectionInfo, SectionVisualGram, SectionLists, SectionSignOut, SectionCount };
  
  - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
      (void)tableView;
-@@ -805,6 +806,9 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
+@@ -757,12 +778,21 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
+     (void)tableView;
+     switch (section) {
+     case SectionInfo: return (NSInteger)_infoRows.count;
++    case SectionVisualGram: return _localPreview.hidden ? 0 : 1;
+     case SectionLists: return 5 + (_full.channel ? 1 : 0);
+     default: return 1;
+     }
+ }
+ 
+ - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
++    if (indexPath.section==SectionVisualGram) {
++        UITableViewCell *local=[tableView dequeueReusableCellWithIdentifier:@"larp-local-profile"];
++        if (!local) { local=[[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"larp-local-profile"] autorelease]; local.selectionStyle=UITableViewCellSelectionStyleNone; }
++        local.backgroundColor=[UIColor clearColor]; local.contentView.backgroundColor=[UIColor clearColor];
++        CGFloat w=MAX(0,local.contentView.bounds.size.width-16);
++        _localPreview.frame=CGRectMake(8,4,w,[_localPreview heightForWidth:w]); _localPreview.autoresizingMask=UIViewAutoresizingFlexibleWidth;
++        [local.contentView addSubview:_localPreview]; return local;
++    }
+     BOOL channelRow = indexPath.section == SectionLists && indexPath.row == 5;
+     NSString *identifier = indexPath.section == SectionInfo ? @"info" : (indexPath.section == SectionSignOut ? @"signout" : (channelRow ? @"channel" : @"row"));
+     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
+@@ -805,6 +835,9 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
          }
          break;
      }
 +    case SectionVisualGram:
-+        cell.textLabel.text = @"VisualGram";
++        cell.textLabel.text = @"LarpGram";
 +        break;
      default:
          cell.textLabel.text = NSLocalizedString(@"profile.signout", nil);
          cell.textLabel.textColor = _working ? [UIColor grayColor] : ExteriaColorAccent();
-@@ -853,6 +857,11 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
+@@ -816,6 +849,7 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
+ }
+ 
+ - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
++    if (indexPath.section==SectionVisualGram) return [_localPreview heightForWidth:MAX(0,tableView.bounds.size.width-32)]+8;
+     if (indexPath.section != SectionInfo) return tableView.rowHeight;
+     NSArray *row = [_infoRows objectAtIndex:(NSUInteger)indexPath.row];
+     BOOL stars = [[row objectAtIndex:0] isEqualToString:NSLocalizedString(@"profile.stars", nil)];
+@@ -853,6 +887,10 @@ enum { SectionInfo, SectionLists, SectionSignOut, SectionCount };
              [navigation pushViewController:[[[ExteriaStoryFeedController alloc] initWithSession:_session kind:kind owner:own avatars:_avatars media:_media] autorelease] animated:YES];
          }
          break;
 +    case SectionVisualGram: {
-+        ExteriaVisualGramController *page = [[[ExteriaVisualGramController alloc] initWithSession:_session media:_media] autorelease];
-+        [navigation pushViewController:page animated:YES];
++        [self openVisualGram];
 +        break;
 +    }
      default:
@@ -339,8 +593,173 @@ index ed4df81f04512b1834ff5e164dbdcf8870640099..f6e50ea583ebc1189e38a86417d3b641
 +    (void)session;
 +    if (done) dispatch_async(dispatch_get_main_queue(), done);
  }
+diff --git a/app/features/gifts/exteria_gifts_controller.m b/app/features/gifts/exteria_gifts_controller.m
+index 6bd3f6e1c1c82b7cfb63857bc883d8c289553892..013d7af08e1d7bc4160c67eb7a70f82dacefd130 100644
+--- a/app/features/gifts/exteria_gifts_controller.m
++++ b/app/features/gifts/exteria_gifts_controller.m
+@@ -11,6 +11,8 @@
+ #import "exteria_star_gift.h"
+ #import "exteria_theme.h"
+ #import "exteria_weak_reference.h"
++#import "exteria_visual_gram.h"
++#include <math.h>
+ 
+ @interface ExteriaGiftsController () <ExteriaGiftGridDelegate, ExteriaGiftFolderBarDelegate> {
+     ExteriaGiftFolderBar *_folderBar;
+@@ -22,6 +24,9 @@
+     UILabel *_status;
+     UIButton *_retry;
+     UIImageView *_balance;
++    UIView *_combinedHeader;
++    ExteriaVisualGramProfileView *_localGifts;
++    UILabel *_serverCaption;
+     NSMutableArray *_gifts;
+     NSString *_nextOffset;
+     BOOL _loading;
+@@ -50,6 +55,7 @@
+ }
+ 
+ - (void)dealloc {
++    [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaVisualGramDidChangeNotification object:self.session];
+     [_weak clear];
+     [_weak release];
+     _grid.delegate = nil;
+@@ -60,7 +66,7 @@
+     [_spinner release];
+     [_status release];
+     [_retry release];
+-    [_balance release];
++    [_balance release]; [_combinedHeader release]; [_localGifts release]; [_serverCaption release];
+     [_gifts release];
+     [_nextOffset release];
+     [_ownerName release];
+@@ -104,6 +110,18 @@
+         _balance = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 320, 30)];
+         _balance.contentMode = UIViewContentModeCenter;
+         _balance.autoresizingMask = UIViewAutoresizingFlexibleWidth;
++        if ([self ownsLocalGifts]) {
++            _combinedHeader=[[UIView alloc] initWithFrame:CGRectZero]; [_combinedHeader addSubview:_balance];
++            _localGifts=[[ExteriaVisualGramProfileView alloc] initWithFrame:CGRectZero giftsOnly:YES];
++            ExteriaWeakReference *weak=_weak;
++            _localGifts.openHandler=^{ [(ExteriaGiftsController *)weak.target openLocalGift:nil]; };
++            _localGifts.openGiftHandler=^(NSString *identifier){ [(ExteriaGiftsController *)weak.target openLocalGift:identifier]; };
++            [_combinedHeader addSubview:_localGifts];
++            _serverCaption=[[UILabel alloc] initWithFrame:CGRectZero]; _serverCaption.font=ExteriaFontSemibold(13); _serverCaption.textColor=ExteriaColorSecondary();
++            _serverCaption.text=NSLocalizedString(@"larp.real.gifts",nil); [_combinedHeader addSubview:_serverCaption];
++            [_status removeFromSuperview]; [_retry removeFromSuperview]; [_spinner removeFromSuperview];
++            [_combinedHeader addSubview:_status]; [_combinedHeader addSubview:_retry]; [_combinedHeader addSubview:_spinner];
++        }
+     }
+     /* a gift can go to a person, not to a bot, a group or the chat with oneself */
+     if (!_mine && _dialog.kind == EXTERIA_DIALOG_USER && !_dialog.saved) {
+@@ -113,12 +131,47 @@
+     }
+ }
+ 
++- (BOOL)ownsLocalGifts {
++    return _mine && _dialog.saved && !_dialog.savedSource && ExteriaVisualGramOwnProfile(self.session,_dialog.peerId);
++}
++- (void)openLocalGift:(NSString *)identifier {
++    if (![self ownsLocalGifts]) return;
++    ExteriaVisualGramController *page=[[[ExteriaVisualGramController alloc] initWithSession:self.session media:self.media] autorelease];
++    page.initialLocalGiftIdentifier=identifier;
++    [self.navigationController pushViewController:page animated:YES];
++}
++- (void)refreshLocalGifts {
++    [_localGifts refreshWithSession:self.session displayedUserId:[self ownsLocalGifts] ? _dialog.peerId : 0];
++    [self.view setNeedsLayout];
++}
++- (void)localPreviewChanged:(NSNotification *)note { (void)note; [self refreshLocalGifts]; }
++- (void)layoutCombinedHeader:(CGFloat)width {
++    if (!_combinedHeader || width<=0) return;
++    CGFloat y=0;
++    _balance.hidden=!_balance.image; _balance.frame=CGRectMake(0,y,width,_balance.hidden ? 0 : 30); if (!_balance.hidden) y+=35;
++    CGFloat contentWidth=MIN(MAX(0,width-24),460), x=(width-contentWidth)*.5;
++    CGFloat h=[_localGifts heightForWidth:contentWidth];
++    if (h>0) { _localGifts.frame=CGRectMake(x,y,contentWidth,h); y+=h+12; }
++    else _localGifts.frame=CGRectZero;
++    _serverCaption.frame=CGRectMake(x+8,y,MAX(0,contentWidth-16),22); y+=26;
++    BOOL waiting=_loading && !_loaded;
++    if (_status.text.length || !_retry.hidden || waiting) {
++        _status.frame=CGRectMake(x+8,y+3,MAX(0,contentWidth-16),waiting ? 0 : 58); y+=waiting ? 0 : 62;
++        if (waiting) { _spinner.center=CGPointMake(width/2,y+18); y+=36; }
++        if (!_retry.hidden) { _retry.frame=CGRectMake(x+8,y,MAX(0,contentWidth-16),42); y+=42; }
++    }
++    if (fabs(_combinedHeader.frame.size.height-(y+4))>.5 || fabs(_combinedHeader.frame.size.width-width)>.5 || _grid.headerView!=_combinedHeader) {
++        _combinedHeader.frame=CGRectMake(0,0,width,y+4); _grid.headerView=_combinedHeader;
++    }
++    [_localGifts updateVisibleArtwork];
++}
+ - (void)layoutBody:(CGRect)body {
+     CGFloat folders = [_folderBar height];
+     _folderBar.frame = CGRectMake(body.origin.x, body.origin.y, body.size.width, folders);
+     body.origin.y += folders;
+     body.size.height -= folders;
+     _grid.frame = body;
++    if (_combinedHeader) { [self layoutCombinedHeader:body.size.width]; return; }
+     _spinner.center = CGPointMake(CGRectGetMidX(body), CGRectGetMidY(body));
+     _status.frame = CGRectMake(body.origin.x + 24, CGRectGetMidY(body) - 40, body.size.width - 48, 60);
+     _retry.frame = CGRectMake(CGRectGetMidX(body) - 70, CGRectGetMidY(body) + 24, 140, 40);
+@@ -126,11 +179,14 @@
+ 
+ - (void)viewDidLoad {
+     [super viewDidLoad];
++    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(localPreviewChanged:) name:ExteriaVisualGramDidChangeNotification object:self.session];
++    [self refreshLocalGifts];
+     [_folderBar reload];
+     [self reloadFromStart];
+     if (_mine) [self loadBalance];
+ }
+ 
++- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self refreshLocalGifts]; }
+ - (void)loadBalance {
+     [self retain];
+     [self.session loadStarsBalance:^(long long stars, NSString *errorName) {
+@@ -140,7 +196,7 @@
+             return;
+         }
+         _balance.image = ExteriaStarsImage(NSLocalizedString(@"gifts.balance", nil), stars, ExteriaFontRegular(14), ExteriaColorSecondary());
+-        _grid.headerView = _balance;
++        if (_combinedHeader) [self.view setNeedsLayout]; else _grid.headerView = _balance;
+     }];
+ }
+ 
+@@ -169,6 +225,7 @@
+     NSUInteger generation = _generation;
+     _retry.hidden = YES;
+     if (first && !_loaded) [_spinner startAnimating];
++    [self.view setNeedsLayout];
+     [self retain];
+     if (first && !_folderId && ExteriaCustomGiftNeedsSender(_dialog)) {
+         /* the gift of the app names @sqmrak with his picture, so the first page waits for him, once per run */
+@@ -191,7 +248,7 @@
+                 return;
+             }
+             _status.text = ExteriaGiftErrorText(errorName);
+-            _retry.hidden = NO;
++            _retry.hidden = NO; [self.view setNeedsLayout];
+             return;
+         }
+         if (first) {
+@@ -204,7 +261,7 @@
+         _nextOffset = [next copy];
+         _loaded = YES;
+         _status.text = _gifts.count ? @"" : NSLocalizedString(_mine ? @"gifts.mine.empty" : @"gifts.empty", nil);
+-        [self showTiles];
++        [self showTiles]; [self.view setNeedsLayout];
+     }];
+ }
+ 
+@@ -227,6 +284,7 @@
+     [self.view setNeedsLayout];
+ }
+ 
++- (void)giftGrid:(ExteriaGiftGridView *)grid didScrollToOffset:(CGFloat)offset { (void)grid; (void)offset; [_localGifts updateVisibleArtwork]; }
+ - (void)giftGridReachedEnd:(ExteriaGiftGridView *)grid {
+     (void)grid;
+     if (_nextOffset && !_loading) [self loadPage];
 diff --git a/app/features/settings/exteria_about_controller.m b/app/features/settings/exteria_about_controller.m
-index bf12f796a93124bcf19324ec0dcd39c26f54d716..40eeaac101c5545a6350abc590f303a78b33d5d1 100644
+index bf12f796a93124bcf19324ec0dcd39c26f54d716..72361211d2c06e6cf326a2215baf36c23c01a3f3 100644
 --- a/app/features/settings/exteria_about_controller.m
 +++ b/app/features/settings/exteria_about_controller.m
 @@ -2,7 +2,6 @@
@@ -351,7 +770,42 @@ index bf12f796a93124bcf19324ec0dcd39c26f54d716..40eeaac101c5545a6350abc590f303a7
  #import "exteria_link_router.h"
  
  #import <QuartzCore/QuartzCore.h>
-@@ -633,9 +632,6 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
+@@ -31,7 +30,6 @@
+ #define PERSON_TILE 36.0
+ #define LEAD_TILE 42.0
+ 
+-static NSString *const ExteriaChannelAddress = @"https://t.me/sqmrakdev";
+ static NSString *const ExteriaSourceAddress = @"https://github.com/sqmrak/exteria";
+ 
+ typedef struct {
+@@ -409,7 +407,6 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+     [self rebuild];
+-    [self fetchPhotos];
+ }
+ 
+ /* the id stays with the account when its username changes */
+@@ -554,14 +551,13 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
+     NSString *name = known.username.length ? known.username : ExteriaTeamUsername(person->userId);
+     NSString *role = person->role ? NSLocalizedString(person->role, nil) : nil;
+     BOOL lead = person == &ExteriaCredits[0];
+-    NSString *made = lead && person->app ? [NSString stringWithFormat:NSLocalizedString(@"about.made", nil), person->app] : nil;
++    NSString *made = nil; /* Upstream credit, not a promotion of another app. */
+     UIImage *picture = [_fresh objectForKey:identifier] ?: ExteriaStoredTeamImage(identifier) ?: ExteriaInitialPicture(name, 2 * LEAD_TILE);
+-    UIImage *icon = lead && person->appIcon ? ExteriaBundledPicture(person->appIcon) : nil;
++    UIImage *icon = nil;
+     ExteriaCreditView *view = [[[ExteriaCreditView alloc] initWithName:name role:role made:made picture:ExteriaCachedShapedPicture(identifier, picture, ExteriaThemeIsClassic() ? 0 : person->lobes, ExteriaThemeIsClassic() ? 0 : person->depth, LEAD_TILE)
+-                                                                  appIcon:icon marks:ExteriaMarksOfId(person->userId)] autorelease];
++                                                                  appIcon:icon marks:0] autorelease];
+     /* the lead's picture is not one wavy outline but all of the Material shapes in turn; the classic style has no such shapes */
+-    if (lead && !ExteriaThemeIsClassic()) [view morphPicture:picture];
+-    [view addTarget:self action:@selector(creditTapped:) forControlEvents:UIControlEventTouchUpInside];
++    (void)lead; view.userInteractionEnabled=NO; /* Credits are static, not profile promotions. */
+     view.userId = person->userId;
+     return [ExteriaSettingsRow viewRowWithView:view height:^CGFloat(CGFloat width) { (void)width; return made ? 80 : 62; }];
+ }
+@@ -633,21 +629,12 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
          [self categoryRow:ExteriaSymbolEyeSlash tone:ExteriaSettingsTonePurplePastel key:@"ayu.title" page:^UIViewController *{
              return [[[ExteriaAyuController alloc] initWithSession:session] autorelease];
          }],
@@ -361,6 +815,37 @@ index bf12f796a93124bcf19324ec0dcd39c26f54d716..40eeaac101c5545a6350abc590f303a7
          [self categoryRow:ExteriaSymbolEllipsis tone:ExteriaSettingsToneGray key:@"about.more" page:^UIViewController *{
              return [[[ExteriaMoreSettingsController alloc] initWithSession:session] autorelease];
          }], nil];
+-    /* what only the developers see: a black tile with a hammer, after the others */
+-    if (ExteriaDeveloperModeEnabled()) {
+-        categories = [categories arrayByAddingObject:[self categoryRow:ExteriaSymbolHammer tone:ExteriaSettingsToneBlack key:@"developer.settings" page:^UIViewController *{
+-            return [[[ExteriaDeveloperSettingsController alloc] initWithSession:session] autorelease];
+-        }]];
+-    }
++    /* Legacy promotional developer tools are not exposed in this fork. */
+ 
+-    ExteriaSettingsRow *channel = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolMegaphone tone:ExteriaSettingsToneRed title:NSLocalizedString(@"about.channel", nil)
+-                                                           subtitle:@"@sqmrakdev" value:nil tap:^{ [(ExteriaAboutController *)weak.target open:ExteriaChannelAddress]; }];
++    ExteriaSettingsRow *creator = [ExteriaSettingsRow rowWithTitle:@"4erta" subtitle:@"LarpGram customization · independent Exteria fork" value:nil tap:nil];
+     ExteriaSettingsRow *source = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolExternalLink tone:ExteriaSettingsTonePurple title:NSLocalizedString(@"about.source", nil)
+                                                           subtitle:[ExteriaSourceAddress substringFromIndex:[@"https://" length]] value:nil tap:^{ [(ExteriaAboutController *)weak.target open:ExteriaSourceAddress]; }];
+ 
+@@ -658,7 +645,6 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
+         if (!me) return;
+         me->_teamTab = index;
+         [me rebuildSections];
+-        [me fetchPhotos];
+     };
+     NSMutableArray *people = [NSMutableArray array];
+     if (_teamTab == 0) {
+@@ -679,7 +665,7 @@ static NSString *const ExteriaMorphTurnKey = @"about.turn";
+     }
+     self.sections = [NSArray arrayWithObjects:
+         [ExteriaSettingsSection sectionWithHeader:NSLocalizedString(@"about.categories", nil) footer:nil rows:categories],
+-        [ExteriaSettingsSection sectionWithHeader:NSLocalizedString(@"about.links", nil) footer:nil rows:[NSArray arrayWithObjects:channel, source, nil]],
++        [ExteriaSettingsSection sectionWithHeader:@"LarpGram" footer:@"Independent fork, not the official Exteria client. Original authors and license remain credited below." rows:@[creator,source]],
+         [ExteriaSettingsSection sectionWithHeader:NSLocalizedString(@"about.team", nil) footer:nil rows:[NSArray arrayWithObject:[self personRow:&ExteriaCredits[0]]]],
+         [ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:[NSArray arrayWithObject:[ExteriaSettingsRow viewRowWithView:tabs height:^CGFloat(CGFloat width) { (void)width; return 40; }]]],
+         [ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:people], nil];
 diff --git a/app/features/settings/exteria_logs_controller.m b/app/features/settings/exteria_logs_controller.m
 index de3c0805a00a77d7ed043cfeb1966ce641df603c..cc4c21000526ad33ed06da32ecc8beac59e607bc 100644
 --- a/app/features/settings/exteria_logs_controller.m
@@ -504,28 +989,43 @@ index 88ed3e7184eafce6154df2fc2a7e1856a833f2fe..bf0d8c9a4526778800815a48759763e7
  
 diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f2fe642910c1ef69667a504e2b42de097e4881e6
+index 0000000000000000000000000000000000000000..11baa0196708e5e7b69920553d52aa64fdff077a
 --- /dev/null
 +++ b/app/features/settings/exteria_visual_gram.h
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,22 @@
 +#import "exteria_settings_kit.h"
 +#import "exteria_media_cache.h"
 +
 +/* All simulated identity, balance and collectible values are scoped to this local preview surface. */
 +@interface ExteriaVisualGramController : ExteriaSettingsPageController
 +- (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media;
++@property(nonatomic, copy) NSString *initialLocalGiftIdentifier;
 +@end
 +NSString *ExteriaVisualGramSubtitle(void);
++extern NSString *const ExteriaVisualGramDidChangeNotification;
++BOOL ExteriaVisualGramOwnProfile(ExteriaSession *session, long long displayedUserId);
++/* A standalone local-only panel in the actual signed-in person's profile. It never
++   alters the server identity, money, gifts or action controls around it. */
++@interface ExteriaVisualGramProfileView : UIView
++- (id)initWithFrame:(CGRect)frame giftsOnly:(BOOL)giftsOnly;
++@property (nonatomic, copy) void (^openHandler)(void);
++@property (nonatomic, copy) void (^openGiftHandler)(NSString *localIdentifier);
++@property (nonatomic, assign) BOOL active;
++- (void)refreshWithSession:(ExteriaSession *)session displayedUserId:(long long)displayedUserId;
++- (CGFloat)heightForWidth:(CGFloat)width;
++- (void)updateVisibleArtwork;
++@end
 diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62eb9d8d15
+index 0000000000000000000000000000000000000000..2d5695dde634f49627f7b98f17d8b2be5bac89b8
 --- /dev/null
 +++ b/app/features/settings/exteria_visual_gram.m
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,1115 @@
 +#import "exteria_visual_gram.h"
 +#import "exteria_visual_gift_source.h"
 +#import "exteria_gift_backdrop_view.h"
 +#import "exteria_gift_screen.h"
++#import "exteria_gift_grid_view.h"
 +#import "exteria_custom_emoji_picker.h"
 +#import "exteria_image_decoder.h"
 +#import "exteria_lottie_view.h"
@@ -535,12 +1035,23 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +#import "exteria_language.h"
 +#import "exteria_weak_reference.h"
 +#import <QuartzCore/QuartzCore.h>
++#include "exteria_crypto.h"
++#import "exteria_platform.h"
++
++NSString *const ExteriaVisualGramDidChangeNotification = @"ExteriaVisualGramDidChangeNotification";
++
++BOOL ExteriaVisualGramOwnProfile(ExteriaSession *session, long long displayedUserId) {
++    return displayedUserId > 0 && session.directory.length && [ExteriaSession accountIdInDirectory:session.directory] == displayedUserId;
++}
 +
 +enum { VGMaxGifts = 32, VGMaxModelBytes = 512 * 1024, VGMaxSymbolBytes = 128 * 1024, VGMaxStoreBytes = 22 * 1024 * 1024 };
 +
 +static NSString *VGT(NSString *english, NSString *ukrainian) {
 +    NSString *language = ExteriaInterfaceLanguageChoice();
-+    if (!language.length) language = [[NSLocale preferredLanguages] firstObject];
++    if (!language.length) {
++        NSArray *system = [[[NSUserDefaults standardUserDefaults] persistentDomainForName:NSGlobalDomain] objectForKey:@"AppleLanguages"];
++        language = [system firstObject] ?: [[NSLocale preferredLanguages] firstObject];
++    }
 +    NSString *base = [[ExteriaNormalizedLanguageCode(language) componentsSeparatedByString:@"-"] firstObject];
 +    return [base isEqualToString:@"uk"] ? ukrainian : english;
 +}
@@ -563,6 +1074,13 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    if (text.length > limit || [text rangeOfCharacterFromSet:[NSCharacterSet controlCharacterSet]].location != NSNotFound) return nil;
 +    return text;
 +}
++static NSString *VGArtworkKey(NSData *data) {
++    uint8_t digest[EXTERIA_SHA256_LEN];
++    if (exteria_sha256_one(data.bytes, data.length, digest) != EXTERIA_OK) return @"VisualGramLocal";
++    NSMutableString *key = [NSMutableString stringWithString:@"VG"];
++    for (NSUInteger i=0;i<sizeof(digest);++i) [key appendFormat:@"%02x", (unsigned)digest[i]];
++    return key;
++}
 +static NSString *VGNewID(void) {
 +    CFUUIDRef value = CFUUIDCreate(kCFAllocatorDefault);
 +    if (!value) return nil;
@@ -581,6 +1099,8 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    }
 +    return [root stringByAppendingPathComponent:[NSString stringWithFormat:@"previews-%lld-v1.plist", account]];
 +}
++/* Version 1 collectible entries predate the explicit flag; absence means true. */
++static BOOL VGCollectible(NSDictionary *gift) { return ![[gift objectForKey:@"collectible"] isEqual:@NO]; }
 +static NSMutableDictionary *VGRead(ExteriaSession *session, long long account) {
 +    NSString *path = VGStorePath(session, account, NO);
 +    if (!path) return nil;
@@ -595,8 +1115,9 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +        if (![entry isKindOfClass:[NSDictionary class]]) return nil;
 +        NSString *identifier = VGText([entry objectForKey:@"id"]);
 +        if (identifier.length != 36 || [identifiers containsObject:identifier] ||
-+            !VGData([entry objectForKey:@"animation"], VGMaxModelBytes) || !VGData([entry objectForKey:@"symbolPNG"], VGMaxSymbolBytes) ||
-+            !exteria_visual_amount(VGText([entry objectForKey:@"number"]).UTF8String, 0, 0)) return nil;
++            !VGData([entry objectForKey:@"animation"], VGMaxModelBytes) ||
++            (VGCollectible(entry) && (!VGData([entry objectForKey:@"symbolPNG"], VGMaxSymbolBytes) || ![[entry objectForKey:@"hasGround"] isEqual:@YES] ||
++            !exteria_visual_amount(VGText([entry objectForKey:@"number"]).UTF8String, 0, 0)))) return nil;
 +        for (NSString *key in @[@"catalog", @"center", @"edge", @"patternColor"]) {
 +            if (![[entry objectForKey:key] isKindOfClass:[NSNumber class]]) return nil;
 +        }
@@ -609,14 +1130,18 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    if (!path || !state) return NO;
 +    NSError *error = nil;
 +    NSData *blob = [NSPropertyListSerialization dataWithPropertyList:state format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
-+    return blob && blob.length <= VGMaxStoreBytes &&
++    BOOL saved = blob && blob.length <= VGMaxStoreBytes &&
 +        [blob writeToFile:path options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:&error];
++    if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:ExteriaVisualGramDidChangeNotification object:session];
++    return saved;
 +}
 +static BOOL VGReset(ExteriaSession *session, long long account) {
 +    NSString *path = VGStorePath(session, account, NO);
 +    if (!path) return NO;
 +    NSFileManager *fm = [NSFileManager defaultManager];
-+    return ![fm fileExistsAtPath:path] || [fm removeItemAtPath:path error:NULL];
++    BOOL reset = ![fm fileExistsAtPath:path] || [fm removeItemAtPath:path error:NULL];
++    if (reset) [[NSNotificationCenter defaultCenter] postNotificationName:ExteriaVisualGramDidChangeNotification object:session];
++    return reset;
 +}
 +static BOOL VGIsPinned(NSDictionary *gift) { return [[gift objectForKey:@"pinned"] isEqual:@YES]; }
 +
@@ -625,19 +1150,26 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    ExteriaLottieView *_motion;
 +    UIImageView *_still;
 +    UILabel *_label, *_mark;
++    BOOL _managedVisibility, _artVisible, _artPlaying;
 +}
 +- (id)initWithGift:(NSDictionary *)gift heading:(NSString *)heading;
++- (id)initWithGift:(NSDictionary *)gift heading:(NSString *)heading managed:(BOOL)managed;
++- (void)setArtworkVisible:(BOOL)visible playing:(BOOL)playing;
++- (void)markOfflineDemo;
 +@end
 +@implementation VGCollectibleCard
-+- (id)initWithGift:(NSDictionary *)gift heading:(NSString *)heading {
++- (id)initWithGift:(NSDictionary *)gift heading:(NSString *)heading { return [self initWithGift:gift heading:heading managed:NO]; }
++- (id)initWithGift:(NSDictionary *)gift heading:(NSString *)heading managed:(BOOL)managed {
 +    self = [super initWithFrame:CGRectZero];
 +    if (!self) return nil;
++    _managedVisibility = managed;
 +    self.backgroundColor = ExteriaColorCard();
-+    self.layer.cornerRadius = 18;
++    self.layer.cornerRadius = managed ? 12 : 18;
 +    self.layer.masksToBounds = YES;
 +    BOOL hasGround = [[gift objectForKey:@"hasGround"] isEqual:@YES];
 +    if (hasGround) {
 +        _ground = [[ExteriaGiftBackdropView alloc] initWithFrame:CGRectZero];
++        _ground.patternLayout = managed ? ExteriaGiftPatternTile : ExteriaGiftPatternCard;
 +        _ground.centerColor = [[gift objectForKey:@"center"] unsignedIntValue];
 +        _ground.edgeColor = [[gift objectForKey:@"edge"] unsignedIntValue];
 +        _ground.patternColor = [[gift objectForKey:@"patternColor"] unsignedIntValue];
@@ -659,7 +1191,7 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    if (model) {
 +        ExteriaFileFormat format = ExteriaFileFormatOfData(model);
 +        if (format == ExteriaFileFormatGzip || format == ExteriaFileFormatMatroska) {
-+            _motion = [[ExteriaLottieView alloc] initWithPackedData:model key:@"VisualGramLocal"];
++            _motion = [[ExteriaLottieView alloc] initWithPackedData:model key:VGArtworkKey(model)];
 +            _motion.userInteractionEnabled = NO;
 +            [self addSubview:_motion];
 +        } else {
@@ -669,16 +1201,20 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +        }
 +    }
 +    _label = [[UILabel alloc] initWithFrame:CGRectZero];
-+    _label.font = ExteriaFontSemibold(16);
++    _label.font = ExteriaFontSemibold(managed ? 13 : 16);
 +    _label.textAlignment = ExteriaTextAlignmentCenter;
 +    _label.adjustsFontSizeToFitWidth = YES;
 +    _label.textColor = hasGround ? [UIColor whiteColor] : ExteriaColorTitle();
 +    _label.text = heading;
 +    [self addSubview:_label];
 +    _mark = [[UILabel alloc] initWithFrame:CGRectZero];
-+    _mark.font = ExteriaFontSemibold(11);
++    _mark.font = ExteriaFontSemibold(managed ? 9 : 11);
++    _mark.adjustsFontSizeToFitWidth = YES;
++    _mark.minimumScaleFactor = .6;
 +    _mark.textAlignment = ExteriaTextAlignmentCenter;
-+    _mark.text = VGT(@"LOCAL PREVIEW · NOT OWNED", @"ЛОКАЛЬНИЙ ПЕРЕГЛЯД · НЕ У ВЛАСНОСТІ");
++    _mark.text = managed ? VGT(@"LOCAL · NOT OWNED", @"ЛОКАЛЬНО · НЕ ВЛАСНІСТЬ") : VGT(@"LOCAL PREVIEW · NOT OWNED", @"ЛОКАЛЬНИЙ ПЕРЕГЛЯД · НЕ У ВЛАСНОСТІ");
++    if (!VGCollectible(gift)) _mark.text = VGT(@"LOCAL · NOT OWNED", @"ЛОКАЛЬНО · НЕ ВЛАСНІСТЬ");
++    if (![[gift objectForKey:@"id"] isKindOfClass:[NSString class]]) _mark.text = VGT(@"LOCAL STATUS", @"ЛОКАЛЬНИЙ СТАТУС");
 +    _mark.textColor = [UIColor whiteColor];
 +    _mark.backgroundColor = [UIColor colorWithWhite:0 alpha:0.66];
 +    _mark.layer.cornerRadius = 8;
@@ -691,7 +1227,8 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    [super layoutSubviews];
 +    CGRect bounds = self.bounds;
 +    _ground.frame = bounds;
-+    CGFloat side = MIN(120, MAX(0, CGRectGetHeight(bounds) - 66));
++    CGFloat side = MIN(_managedVisibility ? 92 : 120, MAX(0, CGRectGetHeight(bounds) - 66));
++    side = MIN(side, MAX(0, CGRectGetWidth(bounds) - 12));
 +    CGRect art = CGRectMake((CGRectGetWidth(bounds) - side) * 0.5, 9, side, side);
 +    _motion.frame = art;
 +    _still.frame = art;
@@ -700,7 +1237,21 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +}
 +- (void)didMoveToWindow {
 +    [super didMoveToWindow];
-+    [_motion setPlaying:self.window != nil];
++    if (!_managedVisibility) [self setArtworkVisible:self.window != nil playing:YES];
++    else if (!self.window) [self setArtworkVisible:NO playing:NO];
++}
++- (void)markOfflineDemo {
++    _mark.text=VGT(@"LOCAL · NOT SENT · NOT OWNED", @"ЛОКАЛЬНО · НЕ НАДІСЛАНО · НЕ ВЛАСНІСТЬ");
++    self.accessibilityLabel=[NSString stringWithFormat:@"%@, %@",_label.text,_mark.text];
++}
++- (void)setArtworkVisible:(BOOL)visible playing:(BOOL)playing {
++    visible = visible && self.window != nil;
++    playing = playing && visible;
++    if (_artVisible == visible && _artPlaying == playing) return;
++    _artVisible = visible; _artPlaying = playing;
++    if (!visible) { [_motion setLoaded:NO]; return; }
++    [_motion setLoaded:YES];
++    [_motion setPlaying:playing];
 +}
 +- (void)dealloc {
 +    [_motion release]; [_still release]; [_ground release]; [_label release]; [_mark release];
@@ -719,8 +1270,175 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    return kind == EXTERIA_VISUAL_MODEL ? @"model" : kind == EXTERIA_VISUAL_SYMBOL ? @"symbol" : @"backdrop";
 +}
 +static NSString *VGGiftHeading(NSDictionary *gift) {
-+    return [NSString stringWithFormat:@"%@  #%@", VGText([gift objectForKey:@"title"]), VGText([gift objectForKey:@"number"])];
++    NSString *title = VGTrim([gift objectForKey:@"title"], 80) ?: VGT(@"Gift", @"Подарунок");
++    if (!title.length) title = VGT(@"Gift", @"Подарунок");
++    return VGCollectible(gift) ? [NSString stringWithFormat:@"%@  #%@", title, VGText([gift objectForKey:@"number"])] : [NSString stringWithFormat:@"%@ · %@", title, VGT(@"regular", @"звичайний")];
 +}
++
++static UILabel *VGProfileLabel(CGFloat size, UIColor *color, BOOL bold) {
++    UILabel *label = [[[UILabel alloc] initWithFrame:CGRectZero] autorelease];
++    label.font = bold ? ExteriaFontSemibold(size) : ExteriaFontRegular(size);
++    label.textColor = color; label.backgroundColor = [UIColor clearColor]; label.numberOfLines = 1;
++    return label;
++}
++static NSString *VGDisplayAmount(NSDictionary *state, NSString *key, unsigned fractional) {
++    NSString *value = VGTrim([state objectForKey:key], 28);
++    return exteria_visual_amount(value.UTF8String, fractional, YES) ? value : @"—";
++}
++@interface ExteriaVisualGramProfileView () {
++    UILabel *_heading, *_identityLine, *_subline, *_balanceMark, *_giftMark, *_emptyText;
++    UILabel *_balanceNames[3], *_balanceValues[3];
++    UIButton *_openButton;
++    NSDictionary *_snapshot;
++    NSMutableArray *_cards, *_cardIDs;
++    ExteriaLottieView *_statusMotion;
++    UIImageView *_statusStill;
++    BOOL _giftsOnly, _active, _own, _statusLoaded;
++    void (^_openHandler)(void);
++    void (^_openGiftHandler)(NSString *);
++}
++@end
++@implementation ExteriaVisualGramProfileView
++@synthesize openHandler = _openHandler;
++@synthesize openGiftHandler = _openGiftHandler;
++- (id)initWithFrame:(CGRect)frame { return [self initWithFrame:frame giftsOnly:NO]; }
++- (id)initWithFrame:(CGRect)frame giftsOnly:(BOOL)giftsOnly {
++    self = [super initWithFrame:frame]; if (!self) return nil;
++    _giftsOnly=giftsOnly; _active=YES;
++    self.hidden = YES; self.layer.cornerRadius = 16; self.layer.masksToBounds = YES;
++    _cards = [[NSMutableArray alloc] init]; _cardIDs=[[NSMutableArray alloc] init];
++    _heading = [VGProfileLabel(16, ExteriaColorTitle(), YES) retain]; _heading.adjustsFontSizeToFitWidth=YES;
++    _heading.text = giftsOnly ? VGT(@"LarpGram · Local gifts", @"LarpGram · Локальні подарунки") : VGT(@"LarpGram · LOCAL", @"LarpGram · ЛОКАЛЬНО"); [self addSubview:_heading];
++    _identityLine = [VGProfileLabel(18, ExteriaColorTitle(), YES) retain];
++    _identityLine.adjustsFontSizeToFitWidth = YES; _identityLine.minimumScaleFactor = .65;
++    [self addSubview:_identityLine];
++    _subline = [VGProfileLabel(12, ExteriaColorSecondary(), NO) retain]; _subline.adjustsFontSizeToFitWidth = YES; [self addSubview:_subline];
++    _balanceMark = [VGProfileLabel(11, ExteriaColorSecondary(), YES) retain]; _balanceMark.text = VGT(@"LOCAL BALANCES · NOT SPENDABLE", @"ЛОКАЛЬНІ БАЛАНСИ · НЕ ДЛЯ ОПЛАТИ"); [self addSubview:_balanceMark];
++    _giftMark = [VGProfileLabel(12, ExteriaColorSecondary(), YES) retain]; [self addSubview:_giftMark];
++    _emptyText = [VGProfileLabel(13, ExteriaColorSecondary(), NO) retain]; _emptyText.numberOfLines = 2; [self addSubview:_emptyText];
++    NSArray *names = @[@"★ Stars", @"TON", @"GRAM"];
++    for (NSUInteger i = 0; i < 3; ++i) {
++        _balanceNames[i] = [VGProfileLabel(11, ExteriaColorSecondary(), YES) retain]; _balanceNames[i].text = [names objectAtIndex:i];
++        _balanceValues[i] = [VGProfileLabel(15, ExteriaColorAccent(), YES) retain];
++        _balanceValues[i].adjustsFontSizeToFitWidth = YES; _balanceValues[i].minimumScaleFactor = .5;
++        _balanceNames[i].textAlignment = _balanceValues[i].textAlignment = ExteriaTextAlignmentCenter;
++        [self addSubview:_balanceNames[i]]; [self addSubview:_balanceValues[i]];
++    }
++    _openButton = [[UIButton buttonWithType:UIButtonTypeSystem] retain];
++    [_openButton setTitle:VGT(@"Manage", @"Керувати") forState:UIControlStateNormal];
++    _openButton.titleLabel.font = ExteriaFontSemibold(13);
++    [_openButton addTarget:self action:@selector(openPressed) forControlEvents:UIControlEventTouchUpInside]; [self addSubview:_openButton];
++    _identityLine.hidden = _subline.hidden = _balanceMark.hidden = giftsOnly;
++    for (NSUInteger i=0;i<3;++i) _balanceNames[i].hidden=_balanceValues[i].hidden=giftsOnly;
++    _giftMark.hidden = _emptyText.hidden = !giftsOnly;
++    return self;
++}
++- (BOOL)active { return _active; }
++- (void)setActive:(BOOL)active { _active=active; self.hidden=!(_own && _active); [self updateVisibleArtwork]; }
++- (void)openPressed { if (_own && _active && _openHandler) _openHandler(); }
++- (void)cardPressed:(UITapGestureRecognizer *)tap {
++    if (!_own || !_active) return;
++    NSUInteger at=[_cards indexOfObjectIdenticalTo:tap.view];
++    if (at<_cardIDs.count && _openGiftHandler) _openGiftHandler([_cardIDs objectAtIndex:at]);
++    else [self openPressed];
++}
++- (void)refreshWithSession:(ExteriaSession *)session displayedUserId:(long long)displayedUserId {
++    /* Fail closed before opening a single byte from disk. */
++    BOOL own = ExteriaVisualGramOwnProfile(session, displayedUserId);
++    NSDictionary *next = own ? VGRead(session, displayedUserId) : nil;
++    _own=own; self.hidden = !(own && _active);
++    self.backgroundColor = ExteriaColorCard();
++    _heading.textColor = _identityLine.textColor = ExteriaColorTitle();
++    _subline.textColor = _balanceMark.textColor = _giftMark.textColor = _emptyText.textColor = ExteriaColorSecondary();
++    for (NSUInteger i = 0; i < 3; ++i) { _balanceNames[i].textColor = ExteriaColorSecondary(); _balanceValues[i].textColor = ExteriaColorAccent(); }
++    [_openButton setTitleColor:ExteriaColorAccent() forState:UIControlStateNormal];
++    BOOL changed = ![_snapshot isEqual:next];
++    if (changed || !next) {
++        [_snapshot release]; _snapshot = [next copy];
++        for (VGCollectibleCard *card in _cards) { [card setArtworkVisible:NO playing:NO]; [card removeFromSuperview]; }
++        [_cards removeAllObjects]; [_cardIDs removeAllObjects];
++        [_statusMotion setLoaded:NO]; [_statusMotion removeFromSuperview]; [_statusMotion release]; _statusMotion=nil;
++        [_statusStill removeFromSuperview]; [_statusStill release]; _statusStill=nil; _statusLoaded=NO;
++        NSString *name = VGTrim([next objectForKey:@"name"], 48), *username = VGTrim([next objectForKey:@"username"], 32);
++        NSString *badge = VGTrim([next objectForKey:@"badge"], 12), *emoji = VGTrim([next objectForKey:@"emoji"], 24);
++        BOOL premium = [[next objectForKey:@"premium"] isEqual:@YES];
++        if (!name.length) name = VGT(@"Local profile preview", @"Локальний перегляд профілю");
++        _identityLine.text = [NSString stringWithFormat:@"%@%@", name, premium ? [NSString stringWithFormat:@"  %@ Premium",badge.length ? badge : @"✦"] : @""];
++        _subline.text = [NSString stringWithFormat:@"%@%@%@", username.length ? [@"@" stringByAppendingString:username] : @"", username.length && emoji.length ? @" · " : @"", emoji ?: @""];
++        _balanceValues[0].text = VGDisplayAmount(next,@"stars",0); _balanceValues[1].text = VGDisplayAmount(next,@"ton",9); _balanceValues[2].text = VGDisplayAmount(next,@"gram",9);
++        NSArray *gifts = [next objectForKey:@"gifts"];
++        _giftMark.text = [NSString stringWithFormat:VGT(@"LOCAL GIFTS · %lu · NOT OWNED", @"ЛОКАЛЬНІ ПОДАРУНКИ · %lu · НЕ ВЛАСНІСТЬ"), (unsigned long)gifts.count];
++        _emptyText.text = next ? VGT(@"No local gifts yet. Tap Manage to add genuine Telegram artwork.", @"Поки немає локальних подарунків. Натисни «Керувати», щоб додати асети Telegram.") : VGError();
++        _emptyText.hidden = !_giftsOnly || gifts.count != 0;
++        NSString *statusId=VGText([next objectForKey:@"giftStatus"]);
++        if (!_giftsOnly) {
++            NSData *statusArt=VGData([next objectForKey:@"emojiArt"], VGMaxModelBytes);
++            if (!statusArt && statusId.length) for (NSDictionary *gift in gifts) if ([[gift objectForKey:@"id"] isEqual:statusId]) { statusArt=VGData([gift objectForKey:@"animation"],VGMaxModelBytes); break; }
++            if (statusArt) {
++                ExteriaFileFormat format=ExteriaFileFormatOfData(statusArt);
++                if (format==ExteriaFileFormatGzip || format==ExteriaFileFormatMatroska) {
++                    _statusMotion=[[ExteriaLottieView alloc] initWithPackedData:statusArt key:VGArtworkKey(statusArt)]; _statusMotion.userInteractionEnabled=NO; [self addSubview:_statusMotion];
++                } else { _statusStill=[[UIImageView alloc] initWithImage:ExteriaDecodeImage(statusArt,96)]; _statusStill.contentMode=UIViewContentModeScaleAspectFit; [self addSubview:_statusStill]; }
++            }
++        } else for (NSUInteger pass=0;pass<3;++pass) for (NSDictionary *gift in gifts) {
++            BOOL status=statusId.length && [[gift objectForKey:@"id"] isEqual:statusId];
++            if (pass!=(status ? 0 : VGIsPinned(gift) ? 1 : 2)) continue;
++            NSString *heading=VGGiftHeading(gift);
++            if (status) heading=[@"✦ " stringByAppendingString:heading];
++            else if (VGIsPinned(gift)) heading=[@"⌖ " stringByAppendingString:heading];
++            VGCollectibleCard *card=[[[VGCollectibleCard alloc] initWithGift:gift heading:heading managed:YES] autorelease];
++            [card addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(cardPressed:)] autorelease]];
++            [_cards addObject:card]; [_cardIDs addObject:VGText([gift objectForKey:@"id"])]; [self addSubview:card];
++        }
++    }
++    [self setNeedsLayout]; [self updateVisibleArtwork];
++}
++- (CGFloat)heightForWidth:(CGFloat)width {
++    if (self.hidden || width < 80) return 0;
++    if (!_giftsOnly) return 151;
++    NSUInteger columns = width >= 330 ? 3 : 2;
++    NSUInteger rows = (_cards.count + columns - 1) / columns;
++    return 63 + (rows ? rows * 132 + (rows-1)*7 : 46);
++}
++- (void)layoutSubviews {
++    [super layoutSubviews]; CGFloat w = self.bounds.size.width, pad = 11, usable = MAX(0, w - 2*pad);
++    _heading.frame = CGRectMake(pad, 9, MAX(0, usable-84), 27); _openButton.frame = CGRectMake(w-pad-82, 4, 82, 38);
++    if (!_giftsOnly) {
++        CGFloat room = (_statusMotion || _statusStill) ? 34 : 0;
++        _identityLine.frame=CGRectMake(pad,39,MAX(0,usable-room),24); _subline.frame=CGRectMake(pad,64,MAX(0,usable-room),17);
++        _statusMotion.frame=_statusStill.frame=CGRectMake(w-pad-30,45,30,30);
++        _balanceMark.frame=CGRectMake(pad,86,usable,15); CGFloat tier=usable/3;
++        for (NSUInteger i=0;i<3;++i) { _balanceNames[i].frame=CGRectMake(pad+i*tier,104,tier,15); _balanceValues[i].frame=CGRectMake(pad+i*tier,119,tier,22); }
++        [self updateVisibleArtwork]; return;
++    }
++    _giftMark.frame=CGRectMake(pad,38,usable,17);
++    CGFloat y = 54;
++    if (!_emptyText.hidden) { _emptyText.frame = CGRectMake(pad,y,usable,38); y += _cards.count ? 46 : 0; }
++    NSUInteger columns = w>=330 ? 3 : 2; CGFloat slot = (usable-(columns-1)*7)/columns;
++    for (NSUInteger i=0;i<_cards.count;++i) { VGCollectibleCard *card = [_cards objectAtIndex:i]; card.frame=CGRectMake(pad+(i%columns)*(slot+7), y+(i/columns)*139, slot, 132); }
++    [self updateVisibleArtwork];
++}
++- (void)updateVisibleArtwork {
++    UIWindow *window = self.window; NSUInteger animated = 0;
++    if (_statusMotion) {
++        BOOL visible=window && !self.hidden && !CGRectIsEmpty(_statusMotion.bounds) && CGRectIntersectsRect([_statusMotion convertRect:_statusMotion.bounds toView:window],window.bounds);
++        if (visible!=_statusLoaded) { _statusLoaded=visible; [_statusMotion setLoaded:visible]; if (visible) [_statusMotion setPlaying:YES]; }
++        if (visible) ++animated;
++    }
++    for (VGCollectibleCard *card in _cards) {
++        BOOL visible = window && !self.hidden && !CGRectIsEmpty(card.bounds) && CGRectIntersectsRect([card convertRect:card.bounds toView:window],window.bounds);
++        BOOL playing = visible && animated < 3;
++        [card setArtworkVisible:visible playing:playing]; if (playing) ++animated;
++    }
++}
++- (void)didMoveToWindow { [super didMoveToWindow]; [self updateVisibleArtwork]; }
++- (void)dealloc {
++    [_heading release]; [_identityLine release]; [_subline release]; [_balanceMark release]; [_giftMark release]; [_emptyText release]; [_openButton release];
++    for (NSUInteger i=0;i<3;++i) { [_balanceNames[i] release]; [_balanceValues[i] release]; }
++    [_statusMotion setLoaded:NO]; [_statusMotion release]; [_statusStill release];
++    [_snapshot release]; [_cards release]; [_cardIDs release]; [_openHandler release]; [_openGiftHandler release]; [super dealloc];
++}
++@end
 +
 +@interface VGPicker : ExteriaSettingsPageController {
 +    NSArray *_items;
@@ -760,12 +1478,161 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +- (void)dealloc { [_weak clear]; [_weak release]; [_items release]; [_labeler release]; [_pick release]; [super dealloc]; }
 +@end
 +
++static BOOL VGUpgradeable(ExteriaStarGift *gift) { return gift.unique || gift.upgradeStars > 0 || gift.upgradeVariants > 0; }
++static NSString *VGCatalogName(ExteriaStarGift *gift) {
++    return gift.title.length ? gift.title : [NSString stringWithFormat:VGT(@"Gift %lld", @"Подарунок %lld"),gift.giftId];
++}
++/* A native scrolling grid. Only visible rows request official media. This picker
++   never calls payment, ownership or account mutation methods. */
++@interface VGCatalogPicker : ExteriaGiftScreen <ExteriaGiftGridDelegate, UISearchBarDelegate> {
++    ExteriaGiftGridView *_grid;
++    UISearchBar *_search;
++    UISegmentedControl *_filter;
++    UILabel *_status;
++    UIButton *_retry;
++    NSArray *_items, *_visible;
++    ExteriaWeakReference *_weak;
++    void (^_pick)(ExteriaStarGift *);
++    BOOL _loading;
++}
++- (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media pick:(void (^)(ExteriaStarGift *gift))pick;
++@end
++@implementation VGCatalogPicker
++- (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media pick:(void (^)(ExteriaStarGift *gift))pick {
++    self = [super initWithSession:session avatars:nil media:media]; if (!self) return nil;
++    self.screenTitle = VGT(@"Local gift catalog", @"Локальний каталог"); _pick = [pick copy]; _weak = [[ExteriaWeakReference referenceTo:self] retain]; return self;
++}
++- (void)buildBodyInView:(UIView *)root {
++    _grid = [[ExteriaGiftGridView alloc] initWithMedia:self.media]; _grid.delegate = self; [root addSubview:_grid];
++    _search = [[UISearchBar alloc] initWithFrame:CGRectZero]; _search.delegate = self;
++    _search.placeholder = VGT(@"Search gifts by name or ID", @"Пошук за назвою або ID"); _search.searchBarStyle = UISearchBarStyleMinimal; [root addSubview:_search];
++    _filter = [[UISegmentedControl alloc] initWithItems:@[VGT(@"Collectibles", @"Колекційні"),VGT(@"All gifts", @"Усі подарунки")]];
++    _filter.selectedSegmentIndex = 0; [_filter addTarget:self action:@selector(filterChanged) forControlEvents:UIControlEventValueChanged]; [root addSubview:_filter];
++    _status = [VGProfileLabel(15,ExteriaColorSecondary(),NO) retain]; _status.textAlignment = ExteriaTextAlignmentCenter; _status.numberOfLines=0; [root addSubview:_status];
++    _retry = [[UIButton buttonWithType:UIButtonTypeSystem] retain]; [_retry setTitle:VGT(@"Retry Telegram catalog", @"Повторити каталог Telegram") forState:UIControlStateNormal];
++    [_retry setTitleColor:ExteriaColorAccent() forState:UIControlStateNormal]; [_retry addTarget:self action:@selector(loadCatalog) forControlEvents:UIControlEventTouchUpInside]; [root addSubview:_retry];
++}
++- (void)layoutBody:(CGRect)body {
++    CGFloat x=body.origin.x,y=body.origin.y,w=body.size.width;
++    _search.frame=CGRectMake(x+6,y,w-12,48); _filter.frame=CGRectMake(x+16,y+50,w-32,32);
++    CGRect grid=CGRectMake(x,y+90,w,MAX(0,body.size.height-90)); _grid.frame=grid;
++    _status.frame=CGRectMake(x+24,CGRectGetMidY(grid)-83,w-48,120); _retry.frame=CGRectMake(x+8,CGRectGetMidY(grid)+39,w-16,44);
++}
++- (void)viewDidLoad { [super viewDidLoad]; [self loadCatalog]; }
++- (void)loadCatalog {
++    if (_loading) return;
++    _loading=YES; _retry.hidden=YES; _status.hidden=NO; _status.text=VGT(@"Loading genuine Telegram gift artwork…", @"Завантаження оригінальних подарунків Telegram…");
++    ExteriaWeakReference *weak=_weak;
++    [self.session loadVisualGiftCatalog:^(NSArray *gifts, NSString *error) {
++        VGCatalogPicker *me=weak.target; if (!me) return; me->_loading=NO;
++        if (!gifts || error || !gifts.count) {
++            me->_status.hidden=NO; me->_status.text=VGT(@"No catalog entries were returned. Retry or go back and paste an official t.me/nft link.", @"Каталог не повернув подарунків. Повтори або повернись і встав посилання t.me/nft.");
++            me->_retry.hidden=NO; return;
++        }
++        [me->_items release]; me->_items=[gifts copy];
++        BOOL haveCollectibles=NO; for (ExteriaStarGift *gift in gifts) if (VGUpgradeable(gift)) { haveCollectibles=YES; break; }
++        if (!haveCollectibles) me->_filter.selectedSegmentIndex=1;
++        [me updateTiles];
++    }];
++}
++- (void)updateTiles {
++    if (!_items || _loading) return;
++    NSString *query = [_search.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++    NSMutableArray *items=[NSMutableArray array], *tiles=[NSMutableArray array];
++    for (ExteriaStarGift *gift in _items) {
++        BOOL upgrade=VGUpgradeable(gift);
++        if (_filter.selectedSegmentIndex==0 && !upgrade) continue;
++        NSString *name=VGCatalogName(gift);
++        NSString *tags=[NSString stringWithFormat:@"%@ %lld", name, gift.giftId];
++        if (query.length && [tags rangeOfString:query options:NSCaseInsensitiveSearch|NSDiacriticInsensitiveSearch].location==NSNotFound) continue;
++        ExteriaGiftTileInfo *tile=[[[ExteriaGiftTileInfo alloc] init] autorelease];
++        tile.sticker=gift.sticker; tile.title=name;
++        tile.caption=gift.unique ? VGT(@"LOCAL · COLLECTIBLE", @"ЛОКАЛЬНО · КОЛЕКЦ.") : upgrade ? VGT(@"LOCAL · UPGRADE OPTION", @"ЛОКАЛЬНО · ПОКРАЩЕННЯ") : VGT(@"LOCAL · REGULAR", @"ЛОКАЛЬНО · ЗВИЧ.");
++        [items addObject:gift]; [tiles addObject:tile];
++    }
++    [_visible release]; _visible=[items copy]; [_grid setTiles:tiles]; [_grid scrollToTop];
++    _status.hidden=items.count!=0; _status.text=VGT(@"No matches. Try All gifts, change the search, or use an official collectible link.", @"Немає збігів. Обери «Усі подарунки», зміни пошук або використай офіційне посилання."); _retry.hidden=YES;
++}
++- (void)filterChanged { [self updateTiles]; }
++- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText { (void)searchBar; (void)searchText; [self updateTiles]; }
++- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
++- (void)giftGrid:(ExteriaGiftGridView *)grid didSelectIndex:(NSUInteger)index {
++    if (grid!=_grid || index>=_visible.count) return;
++    ExteriaStarGift *gift=[[_visible objectAtIndex:index] retain];
++    [_search resignFirstResponder]; [self retain]; [self.navigationController popViewControllerAnimated:NO];
++    if (_pick) _pick(gift); [gift release]; [self release];
++}
++- (void)dealloc {
++    [_weak clear]; [_weak release]; _grid.delegate=nil; _search.delegate=nil; [_grid release]; [_search release]; [_filter release]; [_status release]; [_retry release]; [_items release]; [_visible release]; [_pick release]; [super dealloc];
++}
++@end
++
++/* Presentation only: a sample bubble, never a chat view, dialog, or message object. */
++@interface VGDemoBubble : UIView {
++    UIView *_bubble;
++    UILabel *_caption;
++    VGCollectibleCard *_artCard;
++}
++- (id)initWithCard:(VGCollectibleCard *)card;
++@end
++@implementation VGDemoBubble
++- (id)initWithCard:(VGCollectibleCard *)card {
++    self=[super initWithFrame:CGRectZero]; if (!self) return nil;
++    self.backgroundColor=ExteriaColorCard();
++    _bubble=[[UIView alloc] initWithFrame:CGRectZero]; _bubble.backgroundColor=ExteriaColorBubbleOut();
++    _bubble.layer.cornerRadius=18; _bubble.layer.masksToBounds=YES; [self addSubview:_bubble];
++    _caption=[[UILabel alloc] initWithFrame:CGRectZero];
++    _caption.font=ExteriaFontSemibold(11); _caption.textColor=ExteriaColorBubbleText(YES);
++    _caption.textAlignment=ExteriaTextAlignmentCenter; _caption.adjustsFontSizeToFitWidth=YES;
++    _caption.text=VGT(@"DEMO MESSAGE · NOT SENT", @"ДЕМО-ПОВІДОМЛЕННЯ · НЕ НАДІСЛАНО");
++    [_bubble addSubview:_caption]; _artCard=[card retain]; [_bubble addSubview:_artCard]; return self;
++}
++- (void)layoutSubviews {
++    [super layoutSubviews]; CGFloat width=CGRectGetWidth(self.bounds);
++    CGFloat bubbleWidth=MAX(0,MIN(280,MIN(width-16,width*.80)));
++    _bubble.frame=CGRectMake(MAX(0,width-bubbleWidth-8),8,bubbleWidth,252);
++    _caption.frame=CGRectMake(8,8,MAX(0,bubbleWidth-16),22);
++    _artCard.frame=CGRectMake(6,32,MAX(0,bubbleWidth-12),214);
++}
++- (void)dealloc { [_artCard release]; [_caption release]; [_bubble release]; [super dealloc]; }
++@end
++
++@interface VGPresentationDemo : ExteriaSettingsPageController {
++    NSDictionary *_art;
++    NSString *_label;
++    VGCollectibleCard *_card;
++}
++- (id)initWithArtwork:(NSDictionary *)art fictionalRecipient:(NSString *)label;
++@end
++@implementation VGPresentationDemo
++- (id)initWithArtwork:(NSDictionary *)art fictionalRecipient:(NSString *)label {
++    self=[super init]; if (!self) return nil;
++    _art=[art copy]; _label=[label copy]; self.pageTitle=VGT(@"Local gift demo · NOT SENT", @"Локальне демо · НЕ НАДІСЛАНО"); return self;
++}
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    _card=[[VGCollectibleCard alloc] initWithGift:_art heading:VGGiftHeading(_art)]; [_card markOfflineDemo];
++    VGDemoBubble *bubble=[[[VGDemoBubble alloc] initWithCard:_card] autorelease];
++    NSString *recipient=_label.length ? [NSString stringWithFormat:VGT(@"Fictional recipient: %@", @"Вигаданий отримувач: %@"),_label] : VGT(@"Fictional recipient · demo only", @"Вигаданий отримувач · лише демо");
++    self.sections=@[[ExteriaSettingsSection sectionWithHeader:VGT(@"LOCAL PREVIEW · NOT SENT · NOT OWNED", @"ЛОКАЛЬНО · НЕ НАДІСЛАНО · НЕ ВЛАСНІСТЬ")
++        footer:VGT(@"This animation is offline. Nothing is sent, purchased, transferred or added to another person's account.", @"Анімація працює локально. Нічого не надсилається, не купується, не передається й не додається до чужого акаунта.")
++        rows:@[[ExteriaSettingsRow rowWithTitle:recipient value:nil tap:nil], [ExteriaSettingsRow viewRowWithView:bubble height:^CGFloat(CGFloat w){ (void)w; return 268; }]]]];
++}
++- (void)viewDidAppear:(BOOL)animated {
++    [super viewDidAppear:animated];
++    if (ExteriaReduceMotionEnabled()) return;
++    _card.transform=CGAffineTransformMakeScale(.78,.78); _card.alpha=.65;
++    [UIView animateWithDuration:.42 delay:0 usingSpringWithDamping:.65 initialSpringVelocity:.4 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ _card.transform=CGAffineTransformIdentity; _card.alpha=1; } completion:nil];
++}
++- (void)dealloc { [_art release]; [_label release]; [_card release]; [super dealloc]; }
++@end
++
 +@interface VGGiftEditor : ExteriaSettingsPageController {
 +    ExteriaSession *_session; ExteriaMediaCache *_media; long long _account;
 +    NSMutableDictionary *_draft; NSDictionary *_options;
 +    ExteriaMedia *_modelMedia, *_symbolMedia;
 +    ExteriaWeakReference *_weak;
-+    BOOL _busy, _optionsLoading, _existing;
++    BOOL _busy, _optionsLoading, _existing, _upgradeable, _optionsUnavailable, _assetFailed;
 +}
 +- (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media account:(long long)account source:(ExteriaStarGift *)source entry:(NSDictionary *)entry;
 +@end
@@ -782,14 +1649,18 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +        if (!identifier.length) { [self release]; return nil; }
 +        [_draft setObject:identifier forKey:@"id"];
 +        [_draft setObject:@(source.giftId) forKey:@"catalog"];
-+        [_draft setObject:source.title.length ? source.title : VGT(@"Telegram gift", @"Подарунок Telegram") forKey:@"title"];
++        [_draft setObject:VGCatalogName(source) forKey:@"title"];
 +        [_draft setObject:source.number > 0 ? [NSString stringWithFormat:@"%d", source.number] : @"1" forKey:@"number"];
++        [_draft setObject:@(source.unique) forKey:@"collectible"];
++        [_draft setObject:@(VGUpgradeable(source)) forKey:@"upgradeable"];
++        [_draft setObject:@0 forKey:@"center"]; [_draft setObject:@0 forKey:@"edge"]; [_draft setObject:@0 forKey:@"patternColor"];
++        _upgradeable = VGUpgradeable(source);
 +        if (source.unique) {
 +            [self select:source kind:EXTERIA_VISUAL_MODEL];
 +            [self select:source kind:EXTERIA_VISUAL_SYMBOL];
 +            [self select:source kind:EXTERIA_VISUAL_BACKDROP];
-+        }
-+    }
++        } else _modelMedia = [source.sticker retain];
++    } else if (entry) _upgradeable = VGCollectible(entry) || [[entry objectForKey:@"upgradeable"] isEqual:@YES];
 +    self.pageTitle = VGT(@"Local gift", @"Локальний подарунок");
 +    return self;
 +}
@@ -801,8 +1672,8 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    [super viewDidLoad];
 +    [self rebuild];
 +    if (!_existing) {
-+        [self fetchAssets];
-+        [self loadOptions];
++        /* Avoid replacing model bytes during an in-flight original-media fetch. */
++        if (_upgradeable) [self loadOptions]; else [self fetchAssets];
 +    }
 +}
 +- (void)themeDidChange { [self rebuild]; }
@@ -826,7 +1697,8 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +}
 +- (void)loadOptions {
 +    long long catalog = [[_draft objectForKey:@"catalog"] longLongValue];
-+    if (_options || _optionsLoading || catalog <= 0) return;
++    if (_optionsLoading || _busy || !_upgradeable || catalog <= 0) return;
++    if (_options && !_optionsUnavailable) return;
 +    _optionsLoading = YES;
 +    [self rebuild];
 +    ExteriaWeakReference *weak = _weak;
@@ -834,25 +1706,28 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +        VGGiftEditor *me = weak.target;
 +        if (!me) return;
 +        me->_optionsLoading = NO;
-+        if (options) {
-+            [me->_options release]; me->_options = [options retain];
-+            /* For catalog upgrades use actual Telegram choices, never invented placeholders. */
-+            if (!me->_existing && !VGText([me->_draft objectForKey:@"model"]).length) {
-+                for (exteria_visual_attribute kind = EXTERIA_VISUAL_MODEL; kind <= EXTERIA_VISUAL_BACKDROP; kind++) {
-+                    ExteriaStarGift *first = [[options objectForKey:@(kind)] firstObject];
-+                    if (first) [me select:first kind:kind];
-+                }
-+                [me fetchAssets];
++        BOOL complete = options && [[options objectForKey:@(EXTERIA_VISUAL_MODEL)] count] && [[options objectForKey:@(EXTERIA_VISUAL_SYMBOL)] count] && [[options objectForKey:@(EXTERIA_VISUAL_BACKDROP)] count];
++        me->_optionsUnavailable = !complete;
++        [me->_options release]; me->_options = [options retain];
++        if (complete && !me->_existing && !VGCollectible(me->_draft)) {
++            [me->_draft setObject:@YES forKey:@"collectible"];
++            for (exteria_visual_attribute kind=EXTERIA_VISUAL_MODEL; kind<=EXTERIA_VISUAL_BACKDROP; kind++) [me select:[[options objectForKey:@(kind)] firstObject] kind:kind];
++        } else if (options && VGCollectible(me->_draft)) {
++            for (exteria_visual_attribute kind=EXTERIA_VISUAL_MODEL; kind<=EXTERIA_VISUAL_BACKDROP; kind++) {
++                ExteriaStarGift *first=[[options objectForKey:@(kind)] firstObject];
++                BOOL missing = !VGText([me->_draft objectForKey:VGAttributeKey(kind)]).length;
++                if (kind==EXTERIA_VISUAL_MODEL) missing = missing || (!me->_modelMedia.file && !VGData([me->_draft objectForKey:@"animation"],VGMaxModelBytes));
++                else if (kind==EXTERIA_VISUAL_SYMBOL) missing = missing || (!me->_symbolMedia.file && !VGData([me->_draft objectForKey:@"symbolPNG"],VGMaxSymbolBytes));
++                else missing = missing || ![[me->_draft objectForKey:@"hasGround"] isEqual:@YES];
++                if (missing && first) [me select:first kind:kind];
 +            }
-+        } else if (!me->_existing && !VGText([me->_draft objectForKey:@"model"]).length) {
-+            ExteriaShowNotice(VGT(@"No preview", @"Немає перегляду"), error ? VGError() : VGT(@"No collectible attributes are available.", @"Колекційні атрибути недоступні."));
 +        }
-+        [me rebuild];
++        (void)error; [me rebuild]; [me fetchAssets];
 +    }];
 +}
 +- (void)choose:(exteria_visual_attribute)kind {
-+    if (_busy) return;
-+    if (!_options) { [self loadOptions]; return; }
++    if (_busy || _optionsLoading) return;
++    if (!_options || _optionsUnavailable) { [self loadOptions]; return; }
 +    NSArray *choices = [_options objectForKey:@(kind)];
 +    if (!choices.count) {
 +        ExteriaShowNotice(VGAttributeTitle(kind), VGT(@"No alternatives available from Telegram.", @"Telegram не повернув інших варіантів."));
@@ -864,12 +1739,17 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    } pick:^(ExteriaStarGift *item) {
 +        VGGiftEditor *me = weak.target;
 +        if (!me) return;
++        if (!VGCollectible(me->_draft)) {
++            [me->_draft setObject:@YES forKey:@"collectible"];
++            for (exteria_visual_attribute k=EXTERIA_VISUAL_MODEL;k<=EXTERIA_VISUAL_BACKDROP;k++) [me select:[[me->_options objectForKey:@(k)] firstObject] kind:k];
++        }
 +        [me select:item kind:kind]; [me rebuild]; [me fetchAssets];
 +    }] autorelease];
 +    [self.navigationController pushViewController:picker animated:YES];
 +}
 +- (void)fetchAssets {
-+    if (_busy) return;
++    if (_busy || _optionsLoading) return;
++    _assetFailed = NO;
 +    if (_modelMedia.file && _modelMedia.size <= VGMaxModelBytes && !VGData([_draft objectForKey:@"animation"], VGMaxModelBytes)) {
 +        _busy = YES;
 +        [self rebuild];
@@ -883,12 +1763,13 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +                if (format == ExteriaFileFormatGzip || format == ExteriaFileFormatMatroska || ExteriaDecodeImage(data, 480))
 +                    [me->_draft setObject:data forKey:@"animation"];
 +            }
++            me->_assetFailed = !VGData([me->_draft objectForKey:@"animation"], VGMaxModelBytes);
 +            [me rebuild];
-+            if (VGData([me->_draft objectForKey:@"animation"], VGMaxModelBytes)) [me fetchAssets];
++            if (!me->_assetFailed) [me fetchAssets];
 +        }];
 +        return;
 +    }
-+    if (_symbolMedia.file && _symbolMedia.size <= VGMaxSymbolBytes && !VGData([_draft objectForKey:@"symbolPNG"], VGMaxSymbolBytes)) {
++    if (VGCollectible(_draft) && _symbolMedia.file && _symbolMedia.size <= VGMaxSymbolBytes && !VGData([_draft objectForKey:@"symbolPNG"], VGMaxSymbolBytes)) {
 +        _busy = YES;
 +        [self rebuild];
 +        ExteriaWeakReference *weak = _weak;
@@ -898,13 +1779,24 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +            me->_busy = NO;
 +            NSData *png = image ? UIImagePNGRepresentation(image) : nil;
 +            if (VGData(png, VGMaxSymbolBytes)) [me->_draft setObject:png forKey:@"symbolPNG"];
++            me->_assetFailed = !VGData([me->_draft objectForKey:@"symbolPNG"], VGMaxSymbolBytes);
 +            [me rebuild];
 +        }];
 +    }
 +}
 +- (BOOL)ready {
-+    return !_busy && VGData([_draft objectForKey:@"animation"], VGMaxModelBytes) &&
-+        VGData([_draft objectForKey:@"symbolPNG"], VGMaxSymbolBytes) && [[_draft objectForKey:@"hasGround"] isEqual:@YES];
++    return !_busy && !_optionsLoading && VGData([_draft objectForKey:@"animation"], VGMaxModelBytes) &&
++        (!VGCollectible(_draft) || (VGData([_draft objectForKey:@"symbolPNG"], VGMaxSymbolBytes) && [[_draft objectForKey:@"hasGround"] isEqual:@YES]));
++}
++- (void)presentLocalDemo {
++    if (![self ready]) return;
++    ExteriaWeakReference *weak=_weak;
++    ExteriaPromptText(VGT(@"Fictional recipient (optional)", @"Вигаданий отримувач (необов'язково)"),VGT(@"Offline demo. Do not enter a real contact; nothing will be sent.", @"Локальне демо. Не вводь справжній контакт; нічого не надішлеться."),nil,VGT(@"Example recipient", @"Приклад отримувача"),^(NSString *text){
++        VGGiftEditor *me=weak.target; NSString *label=VGTrim(text,40);
++        if (!me || !label || ![me ready]) return;
++        VGPresentationDemo *demo=[[[VGPresentationDemo alloc] initWithArtwork:me->_draft fictionalRecipient:label] autorelease];
++        [me.navigationController pushViewController:demo animated:YES];
++    });
 +}
 +- (void)save {
 +    if (![self ready]) return;
@@ -943,12 +1835,12 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    ExteriaWeakReference *weak = _weak;
 +    VGCollectibleCard *card = [[[VGCollectibleCard alloc] initWithGift:_draft heading:VGGiftHeading(_draft)] autorelease];
 +    NSMutableArray *rows = [NSMutableArray arrayWithObject:[ExteriaSettingsRow viewRowWithView:card height:^CGFloat(CGFloat w) { (void)w; return 184; }]];
-+    for (exteria_visual_attribute kind = EXTERIA_VISUAL_MODEL; kind <= EXTERIA_VISUAL_BACKDROP; kind++) {
++    if (VGCollectible(_draft) || (_upgradeable && !_optionsUnavailable && !_optionsLoading)) for (exteria_visual_attribute kind = EXTERIA_VISUAL_MODEL; kind <= EXTERIA_VISUAL_BACKDROP; kind++) {
 +        [rows addObject:[ExteriaSettingsRow rowWithTitle:VGAttributeTitle(kind) value:VGText([_draft objectForKey:VGAttributeKey(kind)]) tap:^{
 +            [(VGGiftEditor *)weak.target choose:kind];
 +        }]];
 +    }
-+    [rows addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Preview number", @"Номер перегляду") value:[_draft objectForKey:@"number"] tap:^{
++    if (VGCollectible(_draft)) [rows addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Preview number", @"Номер перегляду") value:[_draft objectForKey:@"number"] tap:^{
 +        VGGiftEditor *me = weak.target;
 +        if (!me) return;
 +        ExteriaPromptText(VGT(@"Local number", @"Локальний номер"), nil, [me->_draft objectForKey:@"number"], @"1", ^(NSString *text) {
@@ -965,10 +1857,15 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    if ([self ready]) [rows addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolGift title:VGT(@"Save local preview", @"Зберегти локально") destructive:NO tap:^{ [(VGGiftEditor *)weak.target save]; }]];
 +    else if (!_busy && !_optionsLoading) [rows addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Retry assets", @"Повторити завантаження") value:nil tap:^{
 +        VGGiftEditor *me = weak.target;
-+        if (me) { [me fetchAssets]; [me loadOptions]; }
++        if (me) { [me->_media retryFile:me->_modelMedia.file]; [me->_media retryFile:me->_symbolMedia.file]; if (me->_upgradeable && (!me->_options || me->_optionsUnavailable)) [me loadOptions]; else [me fetchAssets]; }
 +    }]];
++    if ([self ready]) [rows addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Preview gift animation · NOT SENT", @"Демо анімації · НЕ НАДІСЛАНО") value:nil tap:^{ [(VGGiftEditor *)weak.target presentLocalDemo]; }]];
++    if (_upgradeable && _optionsUnavailable && !_busy && !_optionsLoading) [rows addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Retry collectible attributes", @"Повторити колекційні атрибути") value:nil tap:^{ [(VGGiftEditor *)weak.target loadOptions]; }]];
 +    if (_existing) [rows addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolTrash title:VGT(@"Delete preview", @"Видалити перегляд") destructive:YES tap:^{ [(VGGiftEditor *)weak.target removeGift]; }]];
-+    NSString *footer = _busy || _optionsLoading ? VGT(@"Loading genuine Telegram assets…", @"Завантаження оригінальних асетів Telegram…") : VGNotice();
++    NSString *footer = VGNotice();
++    if (_busy || _optionsLoading) footer = VGT(@"Loading genuine Telegram assets…", @"Завантаження оригінальних асетів Telegram…");
++    else if (_assetFailed || ![self ready]) footer = VGT(@"Required artwork is unavailable. Retry assets or import another collectible link.", @"Асети недоступні. Повтори завантаження або імпортуй інше колекційне посилання.");
++    else if (!VGCollectible(_draft)) footer = _upgradeable && _optionsUnavailable ? VGT(@"Telegram did not return collectible attributes. This is the original regular gift preview; retry attributes to try a visual upgrade.", @"Telegram не повернув атрибути. Це звичайний локальний подарунок; повтори атрибути для візуального покращення.") : VGT(@"Original regular gift artwork · local preview, not an NFT or a real upgrade.", @"Оригінальний звичайний подарунок · локальний перегляд, не NFT і не реальне покращення.");
 +    self.sections = @[[ExteriaSettingsSection sectionWithHeader:nil footer:footer rows:rows]];
 +}
 +@end
@@ -1015,20 +1912,29 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    ExteriaWeakReference *_weak;
 +    long long _account;
 +    BOOL _loading;
++    NSString *_initialLocalGiftIdentifier;
 +}
 +@end
 +@implementation ExteriaVisualGramController
++@synthesize initialLocalGiftIdentifier = _initialLocalGiftIdentifier;
 +- (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media {
 +    self = [super init];
 +    if (!self) return nil;
 +    _session = [session retain]; _media = [media retain];
 +    _account = [ExteriaSession accountIdInDirectory:session.directory];
 +    _weak = [[ExteriaWeakReference referenceTo:self] retain];
-+    self.pageTitle = @"VisualGram";
++    self.pageTitle = @"LarpGram";
 +    self.searchable = YES;
 +    return self;
 +}
-+- (void)dealloc { [_weak clear]; [_weak release]; [_session release]; [_media release]; [super dealloc]; }
++- (void)dealloc { [_weak clear]; [_weak release]; [_session release]; [_media release]; [_initialLocalGiftIdentifier release]; [super dealloc]; }
++- (void)viewDidAppear:(BOOL)animated {
++    [super viewDidAppear:animated];
++    NSString *identifier=[[_initialLocalGiftIdentifier retain] autorelease]; self.initialLocalGiftIdentifier=nil;
++    if (!identifier.length) return;
++    NSDictionary *state=VGRead(_session,_account);
++    for (NSDictionary *entry in [state objectForKey:@"gifts"]) if ([[entry objectForKey:@"id"] isEqual:identifier]) { [self editGift:nil saved:entry]; break; }
++}
 +- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; [self rebuild]; }
 +- (void)themeDidChange { [self rebuild]; }
 +- (void)editGift:(ExteriaStarGift *)source saved:(NSDictionary *)entry {
@@ -1058,19 +1964,12 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +    });
 +}
 +- (void)browseCatalog {
-+    if (_loading) return;
-+    _loading = YES; [self rebuild];
++    if (_loading || !_media) return;
 +    ExteriaWeakReference *weak = _weak;
-+    [_session loadGiftCatalog:^(NSArray *gifts, NSString *error) {
-+        ExteriaVisualGramController *me = weak.target;
-+        if (!me) return;
-+        me->_loading = NO; [me rebuild];
-+        if (!gifts || error) { ExteriaShowNotice(nil, VGError()); return; }
-+        VGPicker *picker = [[[VGPicker alloc] initWithTitle:VGT(@"Telegram gift catalog", @"Каталог подарунків Telegram") items:gifts labeler:^NSString *(ExteriaStarGift *gift) {
-+            return gift.title.length ? gift.title : [NSString stringWithFormat:@"%@ %lld", VGT(@"Gift", @"Подарунок"), gift.giftId];
-+        } pick:^(ExteriaStarGift *gift) { [(ExteriaVisualGramController *)weak.target editGift:gift saved:nil]; }] autorelease];
-+        [me.navigationController pushViewController:picker animated:YES];
-+    }];
++    VGCatalogPicker *picker = [[[VGCatalogPicker alloc] initWithSession:_session media:_media pick:^(ExteriaStarGift *gift) {
++        [(ExteriaVisualGramController *)weak.target editGift:gift saved:nil];
++    }] autorelease];
++    [self.navigationController pushViewController:picker animated:YES];
 +}
 +- (void)setLocalValue:(NSString *)value key:(NSString *)key {
 +    NSMutableDictionary *root = VGRead(_session, _account);
@@ -1094,11 +1993,12 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +}
 +- (void)chooseGiftStatus:(NSArray *)gifts {
 +    NSMutableArray *labels = [NSMutableArray arrayWithObject:VGT(@"None", @"Немає")];
-+    for (NSDictionary *gift in gifts) [labels addObject:VGGiftHeading(gift)];
++    NSMutableArray *collectibles = [NSMutableArray array];
++    for (NSDictionary *gift in gifts) if (VGCollectible(gift)) { [collectibles addObject:gift]; [labels addObject:VGGiftHeading(gift)]; }
 +    ExteriaWeakReference *weak = _weak;
 +    ExteriaSettingsChoose(self, VGT(@"Local collectible status", @"Локальний колекційний статус"), labels, ^(NSUInteger index) {
-+        if (index > gifts.count) return;
-+        [(ExteriaVisualGramController *)weak.target setLocalValue:index ? [[gifts objectAtIndex:index - 1] objectForKey:@"id"] : @"" key:@"giftStatus"];
++        if (index > collectibles.count) return;
++        [(ExteriaVisualGramController *)weak.target setLocalValue:index ? [[collectibles objectAtIndex:index - 1] objectForKey:@"id"] : @"" key:@"giftStatus"];
 +    });
 +}
 +- (void)chooseOfficialEmoji {
@@ -1194,11 +2094,11 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +        [showcase addObject:[ExteriaSettingsRow viewRowWithView:card height:^CGFloat(CGFloat w) { (void)w; return 184; }]];
 +    }
 +    NSUInteger shown = 0;
-+    for (NSDictionary *gift in gifts) {
-+        if (!VGIsPinned(gift) || gift == statusGift) continue;
-+        VGCollectibleCard *card = [[[VGCollectibleCard alloc] initWithGift:gift heading:VGGiftHeading(gift)] autorelease];
++    for (NSUInteger pass=0;pass<2 && shown<3;++pass) for (NSDictionary *gift in gifts) {
++        if (VGIsPinned(gift)!=(pass==0) || gift==statusGift) continue;
++        VGCollectibleCard *card=[[[VGCollectibleCard alloc] initWithGift:gift heading:VGGiftHeading(gift)] autorelease];
 +        [showcase addObject:[ExteriaSettingsRow viewRowWithView:card height:^CGFloat(CGFloat w) { (void)w; return 184; }]];
-+        if (++shown == 3) break;
++        if (++shown==3) break;
 +    }
 +    ExteriaSettingsRow *premiumRow = [ExteriaSettingsRow switchRowWithTitle:VGT(@"Preview Premium badge", @"Візуальний значок Premium") subtitle:nil on:premium toggle:^(BOOL on) {
 +        ExteriaVisualGramController *me = weak.target;
@@ -1225,14 +2125,14 @@ index 0000000000000000000000000000000000000000..070f950b72827c26f93b6f582ad77a62
 +                         [self field:VGT(@"Preview GRAM", @"Візуальні GRAM") key:@"gram" state:state max:28 amount:9] ];
 +    NSMutableArray *previews = [NSMutableArray array];
 +    if (!_loading) {
++        [previews addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolGift title:VGT(@"Browse gifts with pictures", @"Каталог подарунків із зображеннями") destructive:NO tap:^{ [(ExteriaVisualGramController *)weak.target browseCatalog]; }]];
 +        [previews addObject:[ExteriaSettingsRow actionRowWithSymbol:ExteriaSymbolLink title:VGT(@"Add by collectible link", @"Додати за посиланням") destructive:NO tap:^{ [(ExteriaVisualGramController *)weak.target importGift]; }]];
-+        [previews addObject:[ExteriaSettingsRow rowWithTitle:VGT(@"Browse and preview upgrades", @"Каталог і перегляд покращень") value:nil tap:^{ [(ExteriaVisualGramController *)weak.target browseCatalog]; }]];
 +    }
 +    [previews addObjectsFromArray:[self giftRows:gifts query:nil]];
-+    self.sections = @[ [ExteriaSettingsSection sectionWithHeader:VGT(@"Profile preview", @"Перегляд профілю") footer:VGNotice() rows:showcase],
-+        [ExteriaSettingsSection sectionWithHeader:VGT(@"Local appearance", @"Локальне оформлення") footer:nil rows:profile],
++    self.sections = @[ [ExteriaSettingsSection sectionWithHeader:VGT(@"Add local gifts", @"Додати локальні подарунки") footer:_loading ? VGT(@"Loading Telegram gift…", @"Завантаження подарунка Telegram…") : VGNotice() rows:previews],
++        [ExteriaSettingsSection sectionWithHeader:VGT(@"Profile preview", @"Перегляд профілю") footer:VGNotice() rows:showcase],
 +        [ExteriaSettingsSection sectionWithHeader:VGT(@"Local balances (not spendable)", @"Локальні баланси (не для оплати)") footer:nil rows:wallet],
-+        [ExteriaSettingsSection sectionWithHeader:VGT(@"Collectible previews", @"Перегляди колекційних подарунків") footer:_loading ? VGT(@"Loading Telegram catalog…", @"Завантаження каталогу Telegram…") : nil rows:previews],
++        [ExteriaSettingsSection sectionWithHeader:VGT(@"Local appearance", @"Локальне оформлення") footer:nil rows:profile],
 +        [ExteriaSettingsSection sectionWithHeader:nil footer:VGNotice() rows:@[reset]] ];
 +}
 +@end
@@ -4031,30 +4931,56 @@ index c3aaf5663349e0d97f53ab8c2b5dc399aae9ec66..d8fa1a21321d5809edf84bfc42854d47
 +exteria_status ExteriaShiroNetworkOpenStream(uint32_t ip, uint16_t port, int timeout, int *fd) {
 +    (void)ip; (void)port; (void)timeout; if (fd) *fd = -1; return EXTERIA_E_UNSUPPORTED;
  }
+diff --git a/app/net/exteria_star_gift.h b/app/net/exteria_star_gift.h
+index d0168ce7ecfc02d649be137ab0670155d976c554..a6cf5f74bfd82df75339a2f9eb18935ea9feae49 100644
+--- a/app/net/exteria_star_gift.h
++++ b/app/net/exteria_star_gift.h
+@@ -34,6 +34,7 @@
+ @property (nonatomic, readonly) long long stars;
+ @property (nonatomic, readonly) long long convertStars;
+ @property (nonatomic, readonly) long long upgradeStars;
++@property (nonatomic, readonly) int32_t upgradeVariants;
+ /* a limited gift: how many are left of how many; a unique one: how many exist now of how many can */
+ @property (nonatomic, readonly) int32_t remains;
+ @property (nonatomic, readonly) int32_t total;
+diff --git a/app/net/exteria_star_gift.m b/app/net/exteria_star_gift.m
+index 9067c3203680d8bb30ff17dcffc4d4c79252abff..e820b985e71340ba560fbc36ab1be2b397539aad 100644
+--- a/app/net/exteria_star_gift.m
++++ b/app/net/exteria_star_gift.m
+@@ -55,6 +55,7 @@ static NSString *ExteriaUtf8(const char *bytes) {
+ - (long long)stars { return _gift.stars; }
+ - (long long)convertStars { return _gift.convert_stars; }
+ - (long long)upgradeStars { return _gift.upgrade_stars; }
++- (int32_t)upgradeVariants { return _gift.upgrade_variants; }
+ - (int32_t)remains { return _gift.remains; }
+ - (int32_t)total { return _gift.total; }
+ - (int32_t)number { return _gift.num; }
 diff --git a/app/net/exteria_visual_gift_source.h b/app/net/exteria_visual_gift_source.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..937be3e8ef55d98874ac8bc6bfede854c66fba51
+index 0000000000000000000000000000000000000000..2a5fadf0c012ff23310a78c6fca7f775b45c0ffa
 --- /dev/null
 +++ b/app/net/exteria_visual_gift_source.h
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,10 @@
 +#import "exteria_star_gift.h"
 +#include "exteria_visual_gift.h"
 +
 +@interface ExteriaSession (VisualGiftSource)
 +/* Remote operations are read-only Telegram asset lookup. No ownership or payment actions are included. */
 +- (void)loadVisualGiftSlug:(NSString *)slug completion:(void (^)(ExteriaStarGift *gift, NSString *error))completion;
++- (void)loadVisualGiftCatalog:(ExteriaListCompletion)completion;
 +/* Keys @(EXTERIA_VISUAL_MODEL/SYMBOL/BACKDROP) map to ExteriaStarGift presentation rows. */
 +- (void)loadVisualGiftAttributes:(long long)catalog completion:(void (^)(NSDictionary *options, NSString *error))completion;
 +@end
 diff --git a/app/net/exteria_visual_gift_source.m b/app/net/exteria_visual_gift_source.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..2033d52b66cbe38c64f7546871060b4c1836ae86
+index 0000000000000000000000000000000000000000..96ae2ac7f1fb7c0edee6f275dfd1ee1644ab90f6
 --- /dev/null
 +++ b/app/net/exteria_visual_gift_source.m
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,71 @@
 +#import "exteria_visual_gift_source.h"
 +#import "exteria_session_internal.h"
 +#import "exteria_rpc.h"
++#include <string.h>
 +
 +@implementation ExteriaSession (VisualGiftSource)
 +
@@ -4073,6 +4999,28 @@ index 0000000000000000000000000000000000000000..2033d52b66cbe38c64f7546871060b4c
 +        [self deliverMain:^{ done(gift, error); [done release]; }];
 +    }];
 +    [copy release];
++}
++
++/* Separate read-only catalog for previews. Unlike the store, keep collectible types
++   regardless of stock/price and do not attach a purchase action or ownership record. */
++- (void)loadVisualGiftCatalog:(ExteriaListCompletion)completion {
++    ExteriaListCompletion done = [completion copy];
++    [self invokeBuilt:^exteria_status(exteria_arena *arena, exteria_tl_value **request) {
++        return exteria_gifts_request(arena, 0, request);
++    } handler:^(const exteria_mt_rpc_result *result) {
++        NSString *error = result->status == EXTERIA_OK ? nil : ExteriaRpcErrorName(result);
++        const exteria_tl_value *list = !error ? exteria_visual_catalog_list(result->value) : NULL;
++        NSMutableArray *gifts = list ? [NSMutableArray array] : nil;
++        if (list) for (uint32_t i = 0; i < list->u.vec.count; ++i) {
++            exteria_gift row;
++            if (exteria_gift_read(list->u.vec.items[i], &row) != EXTERIA_OK || row.sticker.ref.source != EXTERIA_MEDIA_SOURCE_DOCUMENT || row.catalog_id <= 0) continue;
++            if (row.unique) { row.id = 0; row.owner_id = 0; memset(row.owner_name, 0, sizeof(row.owner_name)); memset(row.slug, 0, sizeof(row.slug)); }
++            [gifts addObject:[ExteriaStarGift giftWithRow:&row]];
++        }
++        if (!list && !error) error = @"VISUAL_GIFT_CATALOG_INVALID";
++        [self finishLoad:gifts error:error completion:done];
++        [done release];
++    }];
 +}
 +
 +- (void)loadVisualGiftAttributes:(long long)catalog completion:(void (^)(NSDictionary *, NSString *))completion {
@@ -5783,8 +6731,22 @@ index a9fb466fe4604006a1363b9ca8451bbdca216cf0..d37401ad88bef3bfdd298ca1f397ad0b
  
  + (ExteriaVoiceTranscriber *)transcribeVoiceAtPath:(NSString *)oggPath completion:(void (^)(NSString *, NSString *))completion {
      ExteriaVoiceTranscriber *job = [[[ExteriaVoiceTranscriber alloc] init] autorelease];
+diff --git a/app/ui/shared/exteria_developers.m b/app/ui/shared/exteria_developers.m
+index 03eaca2fa9ca8190cec691297f615af3b50d83e4..68e52c999cf048e9691b1c7501a90cb26a577f49 100644
+--- a/app/ui/shared/exteria_developers.m
++++ b/app/ui/shared/exteria_developers.m
+@@ -77,7 +77,8 @@ void ExteriaClearLocalMarks(long long userId) {
+ }
+ 
+ NSUInteger ExteriaMarksOfId(long long userId) {
+-    return ExteriaHasLocalMarks(userId) ? ExteriaLocalMarks(userId) : exteria_team_marks(userId);
++    (void)userId;
++    return 0; /* No fork/developer decorative marks mixed into Telegram identities. */
+ }
+ NSString *ExteriaTeamUsername(long long userId) {
+     const exteria_team_member *member = exteria_team_member_for_id(userId);
 diff --git a/core/chats/exteria_gift.c b/core/chats/exteria_gift.c
-index 30e81caf8c7e7b69ede574d3d21d77a7d5b0a66a..f807b4188f9a36aea217c27d9268b69d42d1fc6b 100644
+index 30e81caf8c7e7b69ede574d3d21d77a7d5b0a66a..d0d24c621f043cc795d86ddc2bc0854a7d6abd0e 100644
 --- a/core/chats/exteria_gift.c
 +++ b/core/chats/exteria_gift.c
 @@ -3,6 +3,7 @@
@@ -5814,12 +6776,33 @@ index 30e81caf8c7e7b69ede574d3d21d77a7d5b0a66a..f807b4188f9a36aea217c27d9268b69d
  static exteria_status read_unique(const exteria_tl_value *gift, exteria_gift *out) {
      if (exteria_tl_get_i64(gift, "id", &out->id) != EXTERIA_OK || out->id <= 0) return EXTERIA_E_MALFORMED;
      out->unique = 1;
+@@ -114,6 +127,8 @@ exteria_status exteria_gift_read(const exteria_tl_value *gift, exteria_gift *out
+     out->auction = exteria_tl_has(gift, "auction") ? 1 : 0;
+     exteria_tl_get_i64(gift, "convert_stars", &out->convert_stars);
+     exteria_tl_get_i64(gift, "upgrade_stars", &out->upgrade_stars);
++    exteria_tl_get_i32(gift, "upgrade_variants", &out->upgrade_variants);
++    if (out->upgrade_variants < 0) out->upgrade_variants = 0;
+     if (out->limited) {
+         exteria_tl_get_i32(gift, "availability_remains", &out->remains);
+         exteria_tl_get_i32(gift, "availability_total", &out->total);
+diff --git a/core/chats/exteria_gift.h b/core/chats/exteria_gift.h
+index 982ccf03f9456f6a33dd01b70e6e530389066ffd..fd84883afe74f4ee86e120f8672ee82671cbf692 100644
+--- a/core/chats/exteria_gift.h
++++ b/core/chats/exteria_gift.h
+@@ -25,6 +25,7 @@ typedef struct exteria_gift {
+     int64_t stars;              /* price of a catalog gift */
+     int64_t convert_stars;      /* what the receiver gets when turning it into stars */
+     int64_t upgrade_stars;      /* price of the upgrade to a unique gift, zero when it cannot be upgraded */
++    int32_t upgrade_variants;   /* read-only available collectible variants */
+     int32_t remains;            /* a limited gift: left to sell; a unique one: the copies made so far */
+     int32_t total;
+     int32_t num;                /* the number of a unique gift */
 diff --git a/core/chats/exteria_visual_gift.c b/core/chats/exteria_visual_gift.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..897cc0e53bf1f2fd6f838051ad7957c86e573737
+index 0000000000000000000000000000000000000000..12bfd4d5ec518f4c5bb347627d2eee962984808f
 --- /dev/null
 +++ b/core/chats/exteria_visual_gift.c
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,85 @@
 +#include "exteria_visual_gift.h"
 +#include "exteria_tl_ids.h"
 +#include <string.h>
@@ -5828,9 +6811,12 @@ index 0000000000000000000000000000000000000000..897cc0e53bf1f2fd6f838051ad7957c8
 +static int letter(unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 +
 +int exteria_visual_gift_slug(const char *input, char out[EXTERIA_VISUAL_SLUG_MAX + 1]) {
-+    static const char prefix[] = "https://t.me/nft/";
++    static const char *const prefixes[] = { "https://t.me/nft/", "t.me/nft/", "tg://nft?slug=" };
 +    if (!input || !out) return 0;
-+    if (strncmp(input, prefix, sizeof(prefix) - 1) == 0) input += sizeof(prefix) - 1;
++    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
++        size_t length = strlen(prefixes[i]);
++        if (strncmp(input, prefixes[i], length) == 0) { input += length; break; }
++    }
 +    size_t n = 0, split = 0;
 +    for (; n <= EXTERIA_VISUAL_SLUG_MAX && input[n]; ++n) {
 +        unsigned char c = (unsigned char)input[n];
@@ -5883,7 +6869,16 @@ index 0000000000000000000000000000000000000000..897cc0e53bf1f2fd6f838051ad7957c8
 +    out->id = 0;
 +    out->owner_id = 0;
 +    memset(out->owner_name, 0, sizeof(out->owner_name));
++    memset(out->slug, 0, sizeof(out->slug));
 +    return status;
++}
++
++/* No pagination or ownership fetch: the server sends its bounded public catalog. */
++const exteria_tl_value *exteria_visual_catalog_list(const exteria_tl_value *answer) {
++    const exteria_tl_value *list = NULL;
++    if (!exteria_tl_is(answer, EXTERIA_TL_ID_payments_starGifts) ||
++        exteria_tl_get_vec(answer, "gifts", &list) != EXTERIA_OK || list->u.vec.count > 1024) return NULL;
++    return list;
 +}
 +
 +const exteria_tl_value *exteria_visual_attributes_list(const exteria_tl_value *answer) {
@@ -5895,10 +6890,10 @@ index 0000000000000000000000000000000000000000..897cc0e53bf1f2fd6f838051ad7957c8
 +}
 diff --git a/core/chats/exteria_visual_gift.h b/core/chats/exteria_visual_gift.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9f1bdd682b90c10388c18a3e89398b79d833e9a
+index 0000000000000000000000000000000000000000..7d078241c0bd0cee1266c6d098c925f6ba178381
 --- /dev/null
 +++ b/core/chats/exteria_visual_gift.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,23 @@
 +#ifndef EXTERIA_VISUAL_GIFT_H
 +#define EXTERIA_VISUAL_GIFT_H
 +#include "exteria_gift.h"
@@ -5910,21 +6905,40 @@ index 0000000000000000000000000000000000000000..f9f1bdd682b90c10388c18a3e89398b7
 +    EXTERIA_VISUAL_BACKDROP = 3
 +} exteria_visual_attribute;
 +
-+/* Input is a bare Telegram collectible slug or an exact https://t.me/nft/ link.
++/* Input is a bare Telegram slug, exact t.me/nft/ link or exact tg://nft?slug= deep link.
 +   No arbitrary URLs get loaded by the previewer. */
 +int exteria_visual_gift_slug(const char *input, char out[EXTERIA_VISUAL_SLUG_MAX + 1]);
 +int exteria_visual_amount(const char *input, unsigned fraction, int allow_zero);
 +exteria_status exteria_visual_lookup_request(exteria_arena *arena, const char *slug, exteria_tl_value **out);
 +exteria_status exteria_visual_attributes_request(exteria_arena *arena, int64_t catalog, exteria_tl_value **out);
 +exteria_status exteria_visual_lookup_parse(const exteria_tl_value *answer, exteria_gift *out);
++const exteria_tl_value *exteria_visual_catalog_list(const exteria_tl_value *answer);
 +const exteria_tl_value *exteria_visual_attributes_list(const exteria_tl_value *answer);
 +exteria_visual_attribute exteria_visual_read_attribute(const exteria_tl_value *attribute, exteria_gift *out);
 +
 +#endif
 diff --git a/packaging/Info.plist b/packaging/Info.plist
-index 92183d45c513b9242bf0fd3b9e52af2f081091ee..323fd18673d549da274c21593630472771deab04 100644
+index 92183d45c513b9242bf0fd3b9e52af2f081091ee..e09d5a5ccd18d5e78acf77abf34dc60112d164fd 100644
 --- a/packaging/Info.plist
 +++ b/packaging/Info.plist
+@@ -10,7 +10,7 @@
+ 		<string>ru</string>
+ 	</array>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Exteria</string>
++	<string>LarpGram</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>Exteria</string>
+ 	<key>CFBundleIdentifier</key>
+@@ -18,7 +18,7 @@
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+-	<string>Exteria</string>
++	<string>LarpGram</string>
+ 	<key>CFBundlePackageType</key>
+ 	<string>APPL</string>
+ 	<key>CFBundleShortVersionString</key>
 @@ -698,7 +698,7 @@
  			<key>LSHandlerRank</key><string>Alternate</string>
  		</dict>
@@ -5934,8 +6948,492 @@ index 92183d45c513b9242bf0fd3b9e52af2f081091ee..323fd18673d549da274c215936304727
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
+diff --git a/resources/localization/en.lproj/Localizable.strings b/resources/localization/en.lproj/Localizable.strings
+index b799c08859967d2bc28906ec41cc4aa5f2422955..1545df66fd9d5f1cc0e88b04ad1e61865efe847c 100644
+--- a/resources/localization/en.lproj/Localizable.strings
++++ b/resources/localization/en.lproj/Localizable.strings
+@@ -1,15 +1,15 @@
+-"welcome.title.0" = "Exteria";
+-"welcome.title.1" = "Fast";
+-"welcome.title.2" = "Free";
+-"welcome.title.3" = "Secure";
+-"welcome.title.4" = "Powerful";
+-"welcome.title.5" = "Cloud-Based";
+-"welcome.message.0" = "The world's fastest messaging app.\nIt is free and secure.";
+-"welcome.message.1" = "Exteria delivers messages faster than\nany other application.";
+-"welcome.message.2" = "Exteria provides free unlimited cloud storage for chats and media.";
+-"welcome.message.3" = "Exteria keeps your messages safe\nfrom hacker attacks.";
+-"welcome.message.4" = "Exteria has no limits on\nthe size of your media and chats.";
+-"welcome.message.5" = "Exteria lets you access your messages\nfrom multiple devices.";
++"welcome.title.0" = "LarpGram";
++"welcome.title.1" = "Messaging";
++"welcome.title.2" = "Local previews";
++"welcome.title.3" = "Your choice";
++"welcome.title.4" = "Gift artwork";
++"welcome.title.5" = "Telegram";
++"welcome.message.0" = "Independent Exteria fork by 4erta.\nA Telegram client with local previews.";
++"welcome.message.1" = "Use your Telegram account for regular messages and chats.";
++"welcome.message.2" = "Preview gifts and balances locally.\nThey are not actual possessions or money.";
++"welcome.message.3" = "Local previews do not change your Telegram profile or the server.";
++"welcome.message.4" = "Browse genuine Telegram gift artwork and create private local previews.";
++"welcome.message.5" = "Regular Telegram conversations and cloud data remain separate from local previews.";
+ "welcome.start" = "Start Messaging";
+ "notice.ok" = "OK";
+ 
+@@ -57,7 +57,7 @@
+ "error.code.invalid" = "The code is not correct.";
+ "error.code.expired" = "The code has expired. Request a new one.";
+ "error.password.invalid" = "The password is not correct.";
+-"error.api" = "This copy of Exteria is not allowed to sign in.";
++"error.api" = "This copy of LarpGram is not allowed to sign in.";
+ "error.timeout" = "The server did not answer in time.";
+ "error.internal" = "Something went wrong. Please try again.";
+ "error.storage" = "The account could not be saved on this device.";
+@@ -88,7 +88,7 @@
+ "tab.settings" = "Settings";
+ "chats.compose" = "New Message";
+ "chats.search" = "Search chats";
+-"chats.title" = "Exteria";
++"chats.title" = "LarpGram";
+ "connecting.title" = "Connecting";
+ "updating.title" = "Updating";
+ "chats.filter.all" = "All";
+@@ -231,7 +231,7 @@
+ "chat.deleted.readonly" = "This account was deleted, so you cannot write to it";
+ "chat.replies.open" = "Open chat";
+ "chat.replies.unavailable" = "The chat could not be opened";
+-"chat.unsupported" = "Exteria does not support this message format :(";
++"chat.unsupported" = "LarpGram does not support this message format :(";
+ "chat.yesterday" = "Yesterday";
+ "chat.reaction.choose" = "Your reaction";
+ "chat.reaction.loading" = "Loading reactions...";
+@@ -922,11 +922,11 @@
+ "plural.years.one" = "%d year";
+ "plural.years.other" = "%d years";
+ "settings.myprofile" = "My Profile";
+-"settings.exteria" = "Exteria settings";
++"settings.exteria" = "LarpGram settings";
+ "settings.exteria.info" = "Make the client your own";
+ "settings.exteria.chats" = "Chats";
+ "settings.exteria.chats.info" = "Messages, menus and confirmations";
+-"about.name" = "exteria";
++"about.name" = "LarpGram by 4erta";
+ "about.categories" = "Categories";
+ "about.main" = "General";
+ "about.look" = "Appearance";
+@@ -1020,7 +1020,7 @@
+ "settings.devices" = "Devices";
+ "settings.devices.info" = "Manage active sessions";
+ "settings.photo" = "Change photo";
+-"settings.version.line" = "exteria v%@ %@";
++"settings.version.line" = "LarpGram v%@ %@";
+ "devices.scan.timeout" = "No login code found\nfill the frame with the code and hold the device still";
+ "devices.scan.denied" = "Camera access is off\nTurn it on in Settings > Privacy > Camera";
+ "tr.title" = "Translator";
+@@ -1822,7 +1822,7 @@
+ "chatset.replybackground" = "Plate under a reply";
+ "about.made" = "Made %@";
+ "chat.preview.question" = "when suzu?";
+-"chat.preview.quote.name" = "sqmrak";
++"chat.preview.quote.name" = "4erta";
+ "chat.preview.quote" = "still working :3";
+ "privacy.title" = "Privacy";
+ "privacy.title.info" = "Who sees your data, blocked people";
+@@ -1949,7 +1949,7 @@
+ "memory.kind.music" = "Music";
+ "memory.kind.stickers" = "Stickers and emoji";
+ "memory.kind.other" = "Other";
+-"memory.share" = "Exteria takes %@ of the space on the device.";
++"memory.share" = "LarpGram takes %@ of the space on the device.";
+ "settings.cache.clear.all" = "Clear the whole cache";
+ "netusage.title" = "Network usage";
+ "netusage.wifi" = "Wi-Fi";
+@@ -2319,7 +2319,7 @@
+ "invite.error.sent" = "The request to join was sent to the admins";
+ "invite.error.member" = "You are already a member";
+ "invite.error.full" = "This chat cannot take more members";
+-"invite.error.webview" = "This chat asks for a check that Exteria cannot show";
++"invite.error.webview" = "This chat asks for a check that LarpGram cannot show";
+ "chat.search.field" = "Search";
+ "chat.search.searching" = "Searching…";
+ "chat.search.position" = "%lu of %lu";
+@@ -2328,7 +2328,7 @@
+ 
+ "attach.file.search" = "Search this folder";
+ "attach.file.media" = "Media";
+-"attach.file.app" = "Exteria documents";
++"attach.file.app" = "LarpGram documents";
+ "attach.file.mobile" = "User files";
+ "attach.file.root" = "File system";
+ "attach.file.folder" = "Folder";
+@@ -2495,7 +2495,7 @@
+ "theme.import.title" = "Import theme";
+ "theme.import.type" = "Choose a .tgios-theme file.";
+ "theme.import.read" = "The theme file could not be read.";
+-"theme.import.empty" = "Copy a .tgios-theme file to Exteria Documents, or open it from another app.";
++"theme.import.empty" = "Copy a .tgios-theme file to LarpGram Documents, or open it from another app.";
+ "theme.import.busy" = "Finish the current preview before opening another theme.";
+ "theme.import.active" = "Imported theme is active. Tap a built-in card to return to Exteria colors.";
+ "theme.import.size" = "The theme file is too large.";
+@@ -2619,12 +2619,12 @@
+ "logs.row.info" = "Read the logs of the app and send them as a zip";
+ "logs.files" = "Files";
+ "logs.files.info" = "Only the end of a long log is shown, the archive carries up to 2 MB of each.";
+-"logs.export" = "Send all to the developer";
+-"logs.export.info" = "exteria-[username].zip with every log and a note about the phone goes to @sqmrak as a file";
+-"logs.export.failed" = "The logs could not be packed.";
+-"logs.export.sent" = "Your logs were sent to the main developer.";
+-"logs.export.recipient" = "Telegram has not shared the developer’s access hash with this account. Open a chat with the lead developer and try again.";
+-"logs.export.unsent" = "The logs could not be sent to the developer. Check the connection and try again.";
++"logs.export" = "External reporting unavailable";
++"logs.export.info" = "Diagnostics remain local. No report is sent to an external account.";
++"logs.export.failed" = "Diagnostics were not sent.";
++"logs.export.sent" = "No report was sent.";
++"logs.export.recipient" = "External diagnostic reporting is disabled.";
++"logs.export.unsent" = "External diagnostic reporting is disabled.";
+ "logs.share.unavailable" = "This system cannot share the file.";
+ "logs.loading" = "Loading...";
+ "logs.empty" = "The log is empty.";
+@@ -2890,7 +2890,7 @@
+ "custom.indicator" = "Pill behind the selected tab";
+ "custom.preview.line" = "мяу мяу мяяу";
+ "custom.preview.bubble" = "мяу мяу мяяу";
+-"custom.classic.row1" = "sqmrak";
++"custom.classic.row1" = "4erta";
+ "custom.classic.row2" = "мяу мяу мяяу";
+ "custom.gloss.header" = "Gloss";
+ "custom.gloss.off" = "None";
+@@ -2988,3 +2988,5 @@
+ "developer.gallery.inbox" = "Inbox";
+ "developer.gallery.mentions" = "Mentions";
+ "developer.gallery.archived" = "Archived";
++
++"larp.real.gifts" = "Telegram gifts · actual ownership";
+diff --git a/resources/localization/ru.lproj/Localizable.strings b/resources/localization/ru.lproj/Localizable.strings
+index 21d378babd7b470f108d502a2bea1380b3d2cfc7..1824da29b85460e44187bd66a19e16266c53f2d7 100644
+--- a/resources/localization/ru.lproj/Localizable.strings
++++ b/resources/localization/ru.lproj/Localizable.strings
+@@ -1,15 +1,15 @@
+-"welcome.title.0" = "Exteria";
+-"welcome.title.1" = "Быстрый";
+-"welcome.title.2" = "Бесплатный";
+-"welcome.title.3" = "Безопасный";
+-"welcome.title.4" = "Мощный";
+-"welcome.title.5" = "Облачный";
+-"welcome.message.0" = "Самый быстрый мессенджер в мире.\nОн бесплатный и безопасный.";
+-"welcome.message.1" = "Exteria доставляет сообщения быстрее\nлюбого другого приложения.";
+-"welcome.message.2" = "Exteria даёт бесплатное неограниченное облачное хранилище для чатов и медиа.";
+-"welcome.message.3" = "Exteria защищает ваши сообщения\nот хакерских атак.";
+-"welcome.message.4" = "В Exteria нет ограничений на размер\nваших медиафайлов и чатов.";
+-"welcome.message.5" = "Exteria позволяет читать сообщения\nс нескольких устройств.";
++"welcome.title.0" = "LarpGram";
++"welcome.title.1" = "Сообщения";
++"welcome.title.2" = "Локальные превью";
++"welcome.title.3" = "Ваш выбор";
++"welcome.title.4" = "Подарки";
++"welcome.title.5" = "Telegram";
++"welcome.message.0" = "Независимый форк Exteria от 4erta.\nКлиент Telegram с локальными превью.";
++"welcome.message.1" = "Используйте свой аккаунт Telegram для обычных сообщений и чатов.";
++"welcome.message.2" = "Создавайте локальные превью подарков и баланса. Это не реальное имущество или деньги.";
++"welcome.message.3" = "Локальные превью не меняют ваш профиль Telegram или данные сервера.";
++"welcome.message.4" = "Выбирайте подлинные изображения подарков Telegram для личных локальных превью.";
++"welcome.message.5" = "Обычные чаты Telegram и облачные данные отделены от локальных превью.";
+ "welcome.start" = "Начать общение";
+ "notice.ok" = "OK";
+ 
+@@ -57,7 +57,7 @@
+ "error.code.invalid" = "Неверный код.";
+ "error.code.expired" = "Срок действия кода истёк. Запросите новый.";
+ "error.password.invalid" = "Неверный пароль.";
+-"error.api" = "Этой копии Exteria запрещён вход.";
++"error.api" = "Этой копии LarpGram запрещён вход.";
+ "error.timeout" = "Сервер не ответил вовремя.";
+ "error.internal" = "Что-то пошло не так. Попробуйте ещё раз.";
+ "error.storage" = "Не удалось сохранить аккаунт на этом устройстве.";
+@@ -88,7 +88,7 @@
+ "tab.settings" = "Настройки";
+ "chats.compose" = "Новое сообщение";
+ "chats.search" = "Поиск чатов";
+-"chats.title" = "Exteria";
++"chats.title" = "LarpGram";
+ "connecting.title" = "Соединение";
+ "updating.title" = "Обновление";
+ "chats.filter.all" = "Все";
+@@ -231,7 +231,7 @@
+ "chat.deleted.readonly" = "Аккаунт удалён, писать в этот чат нельзя";
+ "chat.replies.open" = "Открыть чат";
+ "chat.replies.unavailable" = "Не удалось открыть чат";
+-"chat.unsupported" = "Exteria не поддерживает данный формат сообщений :(";
++"chat.unsupported" = "LarpGram не поддерживает данный формат сообщений :(";
+ "chat.yesterday" = "Вчера";
+ "chat.reaction.choose" = "Ваша реакция";
+ "chat.reaction.loading" = "Загрузка реакций...";
+@@ -927,11 +927,11 @@
+ "plural.years.few" = "%d года";
+ "plural.years.other" = "%d лет";
+ "settings.myprofile" = "Мой профиль";
+-"settings.exteria" = "Настройки Exteria";
++"settings.exteria" = "Настройки LarpGram";
+ "settings.exteria.info" = "Настройте клиент под себя";
+ "settings.exteria.chats" = "Чаты";
+ "settings.exteria.chats.info" = "Сообщения, меню и подтверждения";
+-"about.name" = "exteria";
++"about.name" = "LarpGram by 4erta";
+ "about.categories" = "Категории";
+ "about.main" = "Основные";
+ "about.look" = "Внешний вид";
+@@ -1025,7 +1025,7 @@
+ "settings.devices" = "Устройства";
+ "settings.devices.info" = "Управление активными сеансами";
+ "settings.photo" = "Сменить фото";
+-"settings.version.line" = "exteria v%@ %@";
++"settings.version.line" = "LarpGram v%@ %@";
+ "devices.scan.timeout" = "Код входа не найден\nзаполните рамку кодом и держите устройство неподвижно";
+ "devices.scan.denied" = "Доступ к камере выключен\nВключите его в Настройки > Конфиденциальность > Камера";
+ "tr.title" = "Переводчик";
+@@ -1827,7 +1827,7 @@
+ "chatset.replybackground" = "Подложка под ответом";
+ "about.made" = "Разработал %@";
+ "chat.preview.question" = "когда suzu?";
+-"chat.preview.quote.name" = "sqmrak";
++"chat.preview.quote.name" = "4erta";
+ "chat.preview.quote" = "пока работаю :3";
+ "privacy.title" = "Конфиденциальность";
+ "privacy.title.info" = "Кто видит ваши данные, блокировки";
+@@ -1954,7 +1954,7 @@
+ "memory.kind.music" = "Музыка";
+ "memory.kind.stickers" = "Стикеры и эмодзи";
+ "memory.kind.other" = "Другое";
+-"memory.share" = "Exteria занимает %@ места на устройстве.";
++"memory.share" = "LarpGram занимает %@ места на устройстве.";
+ "settings.cache.clear.all" = "Очистить весь кэш";
+ "netusage.title" = "Использование сети";
+ "netusage.wifi" = "Wi-Fi";
+@@ -2324,7 +2324,7 @@
+ "invite.error.sent" = "Заявка на вступление отправлена администраторам";
+ "invite.error.member" = "Вы уже состоите в этом чате";
+ "invite.error.full" = "В этом чате нет мест";
+-"invite.error.webview" = "Чат требует проверку, которую Exteria не показывает";
++"invite.error.webview" = "Чат требует проверку, которую LarpGram не показывает";
+ "chat.search.field" = "Поиск";
+ "chat.search.searching" = "Ищу…";
+ "chat.search.position" = "%lu из %lu";
+@@ -2333,7 +2333,7 @@
+ 
+ "attach.file.search" = "Поиск в папке";
+ "attach.file.media" = "Медиатека";
+-"attach.file.app" = "Документы Exteria";
++"attach.file.app" = "Документы LarpGram";
+ "attach.file.mobile" = "Файлы пользователя";
+ "attach.file.root" = "Файловая система";
+ "attach.file.folder" = "Папка";
+@@ -2500,7 +2500,7 @@
+ "theme.import.title" = "Импорт темы";
+ "theme.import.type" = "Выберите файл .tgios-theme.";
+ "theme.import.read" = "Не удалось прочитать файл темы.";
+-"theme.import.empty" = "Скопируйте файл .tgios-theme в документы Exteria или откройте его из другого приложения.";
++"theme.import.empty" = "Скопируйте файл .tgios-theme в документы LarpGram или откройте его из другого приложения.";
+ "theme.import.busy" = "Завершите текущий предпросмотр перед открытием другой темы.";
+ "theme.import.active" = "Импортированная тема включена. Выберите встроенную тему, чтобы вернуть цвета Exteria.";
+ "theme.import.size" = "Файл темы слишком большой.";
+@@ -2624,12 +2624,12 @@
+ "logs.row.info" = "Читать логи приложения и отправить их в zip";
+ "logs.files" = "Файлы";
+ "logs.files.info" = "Показан только конец длинного лога, в архив идёт до 2 МБ каждого.";
+-"logs.export" = "Отправить всё разработчику";
+-"logs.export.info" = "exteria-[никнейм].zip со всеми логами и заметкой об устройстве уйдёт @sqmrak файлом";
+-"logs.export.failed" = "Не удалось упаковать логи.";
+-"logs.export.sent" = "Ваши логи успешно отправлены главному разработчику.";
+-"logs.export.recipient" = "Telegram ещё не передал этому аккаунту данные для отправки разработчику. Откройте чат с ведущим разработчиком и повторите экспорт.";
+-"logs.export.unsent" = "Не удалось отправить логи разработчику. Проверьте соединение и попробуйте ещё раз.";
++"logs.export" = "Внешняя отправка отчётов недоступна";
++"logs.export.info" = "Диагностика остаётся на устройстве. Отчёты не отправляются другим аккаунтам.";
++"logs.export.failed" = "Диагностика не отправлена.";
++"logs.export.sent" = "Отчёт не отправлен.";
++"logs.export.recipient" = "Внешняя отправка диагностики отключена.";
++"logs.export.unsent" = "Внешняя отправка диагностики отключена.";
+ "logs.share.unavailable" = "Эта система не может поделиться файлом.";
+ "logs.loading" = "Загрузка...";
+ "logs.empty" = "Лог пуст.";
+@@ -2895,7 +2895,7 @@
+ "custom.indicator" = "Пилюля под выбранной вкладкой";
+ "custom.preview.line" = "мяу мяу мяяу";
+ "custom.preview.bubble" = "мяу мяу мяяу";
+-"custom.classic.row1" = "sqmrak";
++"custom.classic.row1" = "4erta";
+ "custom.classic.row2" = "мяу мяу мяяу";
+ "custom.gloss.header" = "Глянец";
+ "custom.gloss.off" = "Нет";
+@@ -2993,3 +2993,5 @@
+ "developer.gallery.inbox" = "Входящие";
+ "developer.gallery.mentions" = "Упоминания";
+ "developer.gallery.archived" = "Архив";
++
++"larp.real.gifts" = "Подарки Telegram · реальные подарки";
+diff --git a/resources/localization/sqmrak.lproj/Localizable.strings b/resources/localization/sqmrak.lproj/Localizable.strings
+index d51fc35c9bf8afd8d1e79df072e10ed52b4e9b0f..28430096dfb09862799f0572968085ff6fd6aee9 100644
+--- a/resources/localization/sqmrak.lproj/Localizable.strings
++++ b/resources/localization/sqmrak.lproj/Localizable.strings
+@@ -1,16 +1,16 @@
+ /* generated by tools/make_sqmrak_strings.py from the russian texts, do not edit by hand */
+-"welcome.title.0" = "exteria";
+-"welcome.title.1" = "быстрый";
+-"welcome.title.2" = "бесплатный";
+-"welcome.title.3" = "безопасный";
+-"welcome.title.4" = "мощный";
+-"welcome.title.5" = "облачный";
+-"welcome.message.0" = "самый быстрый мессенджер в мире.\nон бесплатный и безопасный.";
+-"welcome.message.1" = "exteria доставляет сообщения быстрее\nлюбого другого приложения.";
+-"welcome.message.2" = "exteria даёт бесплатное неограниченное облачное хранилище для чатов и медиа.";
+-"welcome.message.3" = "exteria защищает ваши сообщения\nот хакерских атак.";
+-"welcome.message.4" = "в exteria нет ограничений на размер\nваших медиафайлов и чатов.";
+-"welcome.message.5" = "exteria позволяет читать сообщения\nс нескольких устройств.";
++"welcome.title.0" = "LarpGram";
++"welcome.title.1" = "Сообщения";
++"welcome.title.2" = "Локальные превью";
++"welcome.title.3" = "Ваш выбор";
++"welcome.title.4" = "Подарки";
++"welcome.title.5" = "Telegram";
++"welcome.message.0" = "Независимый форк Exteria от 4erta.\nКлиент Telegram с локальными превью.";
++"welcome.message.1" = "Используйте свой аккаунт Telegram для обычных сообщений и чатов.";
++"welcome.message.2" = "Создавайте локальные превью подарков и баланса. Это не реальное имущество или деньги.";
++"welcome.message.3" = "Локальные превью не меняют ваш профиль Telegram или данные сервера.";
++"welcome.message.4" = "Выбирайте подлинные изображения подарков Telegram для личных локальных превью.";
++"welcome.message.5" = "Обычные чаты Telegram и облачные данные отделены от локальных превью.";
+ "welcome.start" = "начать общение";
+ "notice.ok" = "ok";
+ 
+@@ -58,7 +58,7 @@
+ "error.code.invalid" = "неверный код.";
+ "error.code.expired" = "срок действия кода истёк. запросите новый.";
+ "error.password.invalid" = "неверный пароль.";
+-"error.api" = "этой копии exteria запрещён вход.";
++"error.api" = "этой копии LarpGram запрещён вход.";
+ "error.timeout" = "сервер не ответил вовремя.";
+ "error.internal" = "что-то пошло не так. попробуйте ещё раз.";
+ "error.storage" = "не удалось сохранить аккаунт на этом устройстве.";
+@@ -89,7 +89,7 @@
+ "tab.settings" = "настройки";
+ "chats.compose" = "новое сообщение";
+ "chats.search" = "поиск чатов";
+-"chats.title" = "exteria";
++"chats.title" = "LarpGram";
+ "connecting.title" = "соединение";
+ "updating.title" = "обновление";
+ "chats.filter.all" = "все";
+@@ -232,7 +232,7 @@
+ "chat.deleted.readonly" = "аккаунт удалён, писать в этот чат нельзя";
+ "chat.replies.open" = "открыть чат";
+ "chat.replies.unavailable" = "не удалось открыть чат";
+-"chat.unsupported" = "exteria не поддерживает данный формат сообщений :(";
++"chat.unsupported" = "LarpGram не поддерживает данный формат сообщений :(";
+ "chat.yesterday" = "вчера";
+ "chat.reaction.choose" = "ваша реакция";
+ "chat.reaction.loading" = "загрузка реакций...";
+@@ -928,11 +928,11 @@
+ "plural.years.few" = "%d года";
+ "plural.years.other" = "%d лет";
+ "settings.myprofile" = "мой профиль";
+-"settings.exteria" = "настройки exteria";
++"settings.exteria" = "настройки LarpGram";
+ "settings.exteria.info" = "настройте клиент под себя";
+ "settings.exteria.chats" = "чаты";
+ "settings.exteria.chats.info" = "сообщения, меню и подтверждения :3";
+-"about.name" = "exteria";
++"about.name" = "LarpGram by 4erta";
+ "about.categories" = "категории";
+ "about.main" = "основные";
+ "about.look" = "внешний вид";
+@@ -1026,7 +1026,7 @@
+ "settings.devices" = "устройства";
+ "settings.devices.info" = "управление активными сеансами";
+ "settings.photo" = "сменить фото";
+-"settings.version.line" = "exteria v%@ %@";
++"settings.version.line" = "LarpGram v%@ %@";
+ "devices.scan.timeout" = "код входа не найден\nзаполните рамку кодом и держите устройство неподвижно";
+ "devices.scan.denied" = "доступ к камере выключен\nвключите его в настройки > конфиденциальность > камера";
+ "tr.title" = "переводчик";
+@@ -1828,7 +1828,7 @@
+ "chatset.replybackground" = "подложка под ответом";
+ "about.made" = "разработал %@";
+ "chat.preview.question" = "когда suzu?";
+-"chat.preview.quote.name" = "sqmrak";
++"chat.preview.quote.name" = "4erta";
+ "chat.preview.quote" = "пока работаю :3";
+ "privacy.title" = "конфиденциальность";
+ "privacy.title.info" = "кто видит ваши данные, блокировки";
+@@ -1955,7 +1955,7 @@
+ "memory.kind.music" = "музыка";
+ "memory.kind.stickers" = "стикеры и эмодзи";
+ "memory.kind.other" = "другое";
+-"memory.share" = "exteria занимает %@ места на устройстве.";
++"memory.share" = "LarpGram занимает %@ места на устройстве.";
+ "settings.cache.clear.all" = "очистить весь кэш";
+ "netusage.title" = "использование сети";
+ "netusage.wifi" = "wi-fi";
+@@ -2325,7 +2325,7 @@
+ "invite.error.sent" = "заявка на вступление отправлена администраторам";
+ "invite.error.member" = "вы уже состоите в этом чате";
+ "invite.error.full" = "в этом чате нет мест";
+-"invite.error.webview" = "чат требует проверку, которую exteria не показывает";
++"invite.error.webview" = "чат требует проверку, которую LarpGram не показывает";
+ "chat.search.field" = "поиск";
+ "chat.search.searching" = "ищу…";
+ "chat.search.position" = "%lu из %lu";
+@@ -2334,7 +2334,7 @@
+ 
+ "attach.file.search" = "поиск в папке";
+ "attach.file.media" = "медиатека";
+-"attach.file.app" = "документы exteria";
++"attach.file.app" = "документы LarpGram";
+ "attach.file.mobile" = "файлы пользователя";
+ "attach.file.root" = "файловая система";
+ "attach.file.folder" = "папка";
+@@ -2501,7 +2501,7 @@
+ "theme.import.title" = "импорт темы";
+ "theme.import.type" = "выберите файл .tgios-theme.";
+ "theme.import.read" = "не удалось прочитать файл темы.";
+-"theme.import.empty" = "скопируйте файл .tgios-theme в документы exteria или откройте его из другого приложения :3";
++"theme.import.empty" = "скопируйте файл .tgios-theme в документы LarpGram или откройте его из другого приложения :3";
+ "theme.import.busy" = "завершите текущий предпросмотр перед открытием другой темы.";
+ "theme.import.active" = "импортированная тема включена. выберите встроенную тему, чтобы вернуть цвета exteria.";
+ "theme.import.size" = "файл темы слишком большой.";
+@@ -2625,12 +2625,12 @@
+ "logs.row.info" = "читать логи приложения и отправить их в zip";
+ "logs.files" = "файлы";
+ "logs.files.info" = "показан только конец длинного лога, в архив идёт до 2 мб каждого.";
+-"logs.export" = "отправить всё разработчику";
+-"logs.export.info" = "exteria-[никнейм].zip со всеми логами и заметкой об устройстве уйдёт @sqmrak файлом :P";
+-"logs.export.failed" = "не удалось упаковать логи :#";
+-"logs.export.sent" = "ваши логи успешно отправлены главному разработчику.";
+-"logs.export.recipient" = "telegram ещё не передал этому аккаунту данные для отправки разработчику. откройте чат с ведущим разработчиком и повторите экспорт.";
+-"logs.export.unsent" = "не удалось отправить логи разработчику. проверьте соединение и попробуйте ещё раз.";
++"logs.export" = "Внешняя отправка отчётов недоступна";
++"logs.export.info" = "Диагностика остаётся на устройстве. Отчёты не отправляются другим аккаунтам.";
++"logs.export.failed" = "Диагностика не отправлена.";
++"logs.export.sent" = "Отчёт не отправлен.";
++"logs.export.recipient" = "Внешняя отправка диагностики отключена.";
++"logs.export.unsent" = "Внешняя отправка диагностики отключена.";
+ "logs.share.unavailable" = "эта система не может поделиться файлом.";
+ "logs.loading" = "загрузка...";
+ "logs.empty" = "лог пуст.";
+@@ -2896,7 +2896,7 @@
+ "custom.indicator" = "пилюля под выбранной вкладкой";
+ "custom.preview.line" = "мяу мяу мяяу";
+ "custom.preview.bubble" = "мяу мяу мяяу";
+-"custom.classic.row1" = "sqmrak";
++"custom.classic.row1" = "4erta";
+ "custom.classic.row2" = "мяу мяу мяяу";
+ "custom.gloss.header" = "глянец";
+ "custom.gloss.off" = "нет";
+@@ -2994,3 +2994,5 @@
+ "developer.gallery.inbox" = "входящие";
+ "developer.gallery.mentions" = "упоминания";
+ "developer.gallery.archived" = "архив";
++
++"larp.real.gifts" = "Подарки Telegram · реальные подарки";
 diff --git a/tests/core/test_gifts.c b/tests/core/test_gifts.c
-index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..bfb93058d97778ae79ff48c9768df60fd8280279 100644
+index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..e8f90c0547a1345fcf9b1b30edb115c3dd2a6b00 100644
 --- a/tests/core/test_gifts.c
 +++ b/tests/core/test_gifts.c
 @@ -1,5 +1,6 @@
@@ -5945,7 +7443,7 @@ index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..bfb93058d97778ae79ff48c9768df60f
  #include "exteria_tl_ids.h"
  
  static exteria_arena arena;
-@@ -606,6 +607,62 @@ static void test_convert_period(void) {
+@@ -606,6 +607,84 @@ static void test_convert_period(void) {
      CHECK(!exteria_gift_can_convert(NULL, 1001, 60));
  }
  
@@ -5954,6 +7452,12 @@ index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..bfb93058d97778ae79ff48c9768df60f
 +    CHECK(exteria_visual_gift_slug("https://t.me/nft/PlushPepe-147", slug));
 +    CHECK(strcmp(slug, "PlushPepe-147") == 0);
 +    CHECK(exteria_visual_gift_slug("Bunny-Egg-741", slug));
++    CHECK(exteria_visual_gift_slug("t.me/nft/Bunny-Egg-741", slug));
++    CHECK(strcmp(slug, "Bunny-Egg-741") == 0);
++    CHECK(exteria_visual_gift_slug("tg://nft?slug=PlushPepe-147", slug));
++    CHECK(strcmp(slug, "PlushPepe-147") == 0);
++    CHECK(!exteria_visual_gift_slug("tg://nft?slug=PlushPepe-147&other=1", slug));
++    CHECK(!exteria_visual_gift_slug("https://t.me/nft/%50epe-12", slug));
 +    CHECK(!exteria_visual_gift_slug("https://other.example/nft/PlushPepe-147", slug));
 +    CHECK(!exteria_visual_gift_slug("https://t.me/nft/PlushPepe-147?v=2", slug));
 +    CHECK(!exteria_visual_gift_slug("https://t.me/nft/PlushPepe-147/x", slug));
@@ -5985,6 +7489,8 @@ index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..bfb93058d97778ae79ff48c9768df60f
 +    CHECK_EQ_INT(exteria_visual_lookup_parse(answer, &parsed), EXTERIA_OK);
 +    CHECK_EQ_INT(parsed.owner_id, 0);
 +    CHECK_EQ_INT(parsed.id, 0);
++    CHECK(parsed.slug[0] == 0);
++    CHECK(parsed.owner_name[0] == 0);
 +    CHECK_EQ_INT(parsed.catalog_id, 77);
 +    CHECK_EQ_INT(parsed.num, 12);
 +    CHECK(strcmp(parsed.model, "Frog") == 0);
@@ -6003,12 +7509,26 @@ index 1e4a1590e75df56b06a214c4edc002c16f7f84e9..bfb93058d97778ae79ff48c9768df60f
 +        CHECK_EQ_INT(exteria_visual_read_attribute(list->u.vec.items[2], &parsed), EXTERIA_VISUAL_BACKDROP);
 +    }
 +    CHECK(exteria_visual_attributes_list(answer) == NULL);
++    exteria_tl_value *catalog = obj("payments.starGifts");
++    exteria_tl_value *base = gift(77, 10, 0, 0);
++    i32(base, "upgrade_variants", 45);
++    exteria_tl_value *items[] = {base, item};
++    set(catalog,"gifts",vec_of(items,2));
++    const exteria_tl_value *catalogList = exteria_visual_catalog_list(catalog);
++    CHECK(catalogList && catalogList->u.vec.count == 2);
++    CHECK(exteria_visual_catalog_list(answer) == NULL);
++    CHECK_EQ_INT(exteria_gift_read(base,&parsed),EXTERIA_OK);
++    CHECK_EQ_INT(parsed.upgrade_variants,45);
++    CHECK_EQ_INT(parsed.upgrade_stars,0);
++    i32(base,"upgrade_variants",-1);
++    CHECK_EQ_INT(exteria_gift_read(base,&parsed),EXTERIA_OK);
++    CHECK_EQ_INT(parsed.upgrade_variants,0);
 +}
 +
  int main(void) {
      exteria_arena_init(&arena, 16u * 1024u * 1024u);
      test_gift_read();
-@@ -616,6 +673,7 @@ int main(void) {
+@@ -616,6 +695,7 @@ int main(void) {
      test_service_message();
      test_collections();
      test_convert_period();

@@ -16,7 +16,7 @@ import tomllib
 from prepare import SOURCE_COMMIT, profile
 
 EXPECTED_UNITS = 856
-EXPECTED_CHANGED = 33
+EXPECTED_CHANGED = 37
 DUMMY = {"EXTERIA_API_ID":"1", "EXTERIA_API_HASH":"0"*32}
 
 def expected_units(source: Path, graph: dict) -> dict[str, tuple[str, list[str]]]:

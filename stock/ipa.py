@@ -34,8 +34,8 @@ def stock_plist(raw: bytes) -> dict:
     result = plistlib.loads(raw)
     require(result.get("CFBundleExecutable") == EXECUTABLE, "unexpected upstream executable")
     result["CFBundleIdentifier"] = STOCK_BUNDLE_ID
-    result["CFBundleDisplayName"] = "VisualGram"
-    result["CFBundleName"] = "VisualGram"
+    result["CFBundleDisplayName"] = "LarpGram"
+    result["CFBundleName"] = "LarpGram"
     result["MinimumOSVersion"] = IOS_TARGET
     result["UIRequiredDeviceCapabilities"] = ["arm64"]
     result["UIBackgroundModes"] = ["audio"]
@@ -118,6 +118,7 @@ def verify(ipa: Path, quiet: bool = False) -> str:
         require(z.testzip() is None, "ZIP CRC mismatch")
         info = plistlib.loads(z.read(PREFIX + "Info.plist"))
         require(info.get("CFBundleIdentifier") == STOCK_BUNDLE_ID and info.get("CFBundleExecutable") == EXECUTABLE
+                and info.get("CFBundleDisplayName") == "LarpGram" and info.get("CFBundleName") == "LarpGram"
                 and info.get("MinimumOSVersion") == IOS_TARGET and info.get("UIRequiredDeviceCapabilities") == ["arm64"],
                 "bad stock app metadata")
         require(info.get("UIFileSharingEnabled") is False and info.get("UIBackgroundModes") == ["audio"] and
@@ -160,7 +161,8 @@ def pack(source: Path, out: Path) -> None:
         require(openssl_license.is_file(), "missing OpenSSL license notice")
         shutil.copyfile(openssl_license, app / "LICENSE-OpenSSL.txt")
         (app / "ABOUT-Exteria-Fork.txt").write_text(
-            "VisualGram is an independent fork of Exteria, not endorsed by its authors.\n"
+            "LarpGram (formerly VisualGram) is an independent local fork of Exteria, not endorsed by its authors.\n"
+            "Customization by 4erta; original Exteria credits and license retained.\n"
             f"Upstream: https://github.com/sqmrak/exteria at {SOURCE_COMMIT}.\n"
             "Stock iOS arm64 build configuration, no imported scripts or jailbreak install hooks.\n"
             "See source and changes supplied alongside this private build; full Exteria team credits "

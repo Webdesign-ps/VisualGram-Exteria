@@ -16,7 +16,7 @@ import zipfile
 from ipa import PREFIX, EXECUTABLE, verify
 
 REPO = "Webdesign-ps/VisualGram-Exteria"
-FORK = "dbc6992ff12ec2c27d69ee3c7359ef184ebb9fa8"
+FORK = "82a3d48bb58a0ad24af1daad82785ab67a922b34"
 RECIPIENT = "70daefe181aa732e3a1b868891b6228f2216426e83d3db6f466a4d700f59d317"
 SDK = 0x001A0500
 

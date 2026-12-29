@@ -15,7 +15,7 @@ export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # No dynamic provider IDs enter a shell path or command. Enforce the immutable
-# parent and exactly the five reviewed LarpGram style-pack files, with no other repository changes.
+# parent and exactly the five reviewed LarpGram UI/catalog/icon files, with no other repository changes.
 [[ "${CM_BRANCH-}" == main && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
 [[ -n "${CM_BUILD_STARTED_BY-}" ]]
 case "${CM_WORKFLOW_NAME-}" in
@@ -30,18 +30,18 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=13220a1b2beb8a40e59b76873bad00236d0eb897
+parent=1c88cb831bae6db04b818b7f5ef98a2177406491
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
 [[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nM\tstock/exteria-visualgram.patch\nM\tstock/native_preflight.py\nM\tstock/source-lock.json' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' 'ad84c510ad765048a5c706826e7426077b59755313fe9f8ac53b816a48fd5ee6' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' '650f70aa6483ad34a0a39045174f2a6783a623783cbef7802943df4e54d9c88c' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="951d71920d2bd057aabbe4392a760a7b91f28ae7"
-assert v["source_tree"]=="24dd80a5f096c66d189c1ec766622823302ef856"
+assert v["fork_commit"]=="1977587f165be4607e8982fc279437b4d83c2791"
+assert v["source_tree"]=="720a37cdef5840e1130dedb75a8fd02cee096377"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -106,7 +106,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
     if ensure_tools >>"$log" 2>&1; then
         stage=preflight
         if bash stock/build_macos.sh deps "$work/source" "$work/cache" >>"$log" 2>&1; then
-            echo 'All public dependencies and 856-unit native syntax preflight passed.'
+            echo 'All public dependencies and 857-unit native syntax preflight passed.'
             stage=smoke
             # Compile AND link the complete app with a synthetic non-login ID.
             # Reuse this same private VM's incremental objects for the real build.
@@ -122,7 +122,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
                       "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
                     stage=package
                     if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                        VISUALGRAM_AUDITED_SOURCE_SHA=951d71920d2bd057aabbe4392a760a7b91f28ae7 \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=1977587f165be4607e8982fc279437b4d83c2791 \
                         bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
                         result=success
                     fi

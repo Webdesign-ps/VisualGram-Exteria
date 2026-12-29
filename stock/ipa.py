@@ -25,7 +25,7 @@ URL_SCHEME = "visualgramexteria"
 # Keep the original Telegram-service-facing app version. LarpGram uses its
 # own unique installed build number for UI and legitimate signer updates.
 STOCK_MARKETING_VERSION = "3.9.0"
-STOCK_BUILD_VERSION = "3.9.6"
+STOCK_BUILD_VERSION = "3.9.7"
 
 class InvalidIPA(ValueError):
     pass
@@ -155,6 +155,8 @@ def pack(source: Path, out: Path) -> None:
         work = Path(tmp)
         app = work / "Payload/VisualGram.app"
         shutil.copytree(staged, app)
+        for resource in ("uk.lproj/Localizable.strings", "apple-settings-profile@3x.png", "gram-card@3x.png"):
+            require((app / resource).is_file() and (app / resource).stat().st_size > 0, "missing V7 resource")
         for name in ("github-roots.pem", "python.txt"):
             candidate = app / name
             if candidate.is_file():

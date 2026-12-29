@@ -15,7 +15,7 @@ export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # No dynamic provider IDs enter a shell path or command. Enforce the immutable
-# parent and exactly the eight reviewed LarpGram run6 files, with no other repository changes.
+# parent and exactly the ten reviewed LarpGram V7 files, with no other repository changes.
 [[ "${CM_BRANCH-}" == main && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
 [[ -n "${CM_BUILD_STARTED_BY-}" ]]
 case "${CM_WORKFLOW_NAME-}" in
@@ -30,18 +30,18 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=07305ecb131644b3f8c633ae52847d3517ef55c0
+parent=34b434fa124314e16cfa6fb813e7cceb0d34822c
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nM\tstock/ipa.py\nA\tstock/larpgram-run6.patch\nM\tstock/native_preflight.py\nM\tstock/source-lock.json\nM\tstock/test_stock.py' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/age-recipient.sha256\nM\tstock/age-recipient.txt\nM\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nM\tstock/ipa.py\nA\tstock/larpgram-run7.patch\nM\tstock/native_preflight.py\nM\tstock/source-lock.json\nM\tstock/test_stock.py' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' '46ea9d36ba116beb09ab514c26050800121587dcc7c88f3fa59a3f2b0acdf650' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' '614ace012c1a0a01fd572223361bbbb13747c964273377718a9190de61d1c7a4' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="79f0319884001a4f247e719055194ac2cf569605"
-assert v["source_tree"]=="9f72dc1beb1fdb2c05a13497950fe3232fb41efa"
+assert v["fork_commit"]=="5e563a01e2fb12bf83dc076ff9c74158976765c2"
+assert v["source_tree"]=="f9c9aa620935ce656688f8a6be79591292f3137b"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -103,7 +103,10 @@ result=failure
 stage=bootstrap
 if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
     stage=tools
-    if ensure_tools >>"$log" 2>&1; then
+    if VISUALGRAM_SOURCE_FIXTURE="$work/source" python3 -B stock/test_stock.py >>"$log" 2>&1 &&
+       python3 -B -m unittest discover -s "$work/source/tests/python" -p test_localization.py >>"$log" 2>&1 &&
+       plutil -lint "$work/source/resources/localization/uk.lproj/Localizable.strings" >>"$log" 2>&1 &&
+       ensure_tools >>"$log" 2>&1; then
         stage=preflight
         if bash stock/build_macos.sh deps "$work/source" "$work/cache" >>"$log" 2>&1; then
             echo 'All public dependencies and 857-unit native syntax preflight passed.'
@@ -122,7 +125,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
                       "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
                     stage=package
                     if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                        VISUALGRAM_AUDITED_SOURCE_SHA=79f0319884001a4f247e719055194ac2cf569605 \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=5e563a01e2fb12bf83dc076ff9c74158976765c2 \
                         bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
                         result=success
                     fi

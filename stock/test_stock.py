@@ -22,6 +22,36 @@ def test_header(*, platform=2, min_os=MIN_IOS, cpu=0x0100000C, with_sign=True):
     return result
 
 class StockBuildTests(unittest.TestCase):
+    def test_local_preview_boundary(self):
+        visual = (UPSTREAM / "app/features/settings/exteria_visual_gram.m").read_text(encoding="utf-8")
+        start = visual.index("- (void)saveLocalEvent:")
+        end = visual.index("+ (void)openFrom:", start)
+        local = visual[start:end]
+        self.assertIn('state[@"localEvents"]', local)
+        self.assertIn('event[@"peer"] isEqual:@(_previewPeer)', local)
+        self.assertIn("VGWrite(_session,_account,state)", local)
+        for call in ("sendMessage:", "sendGift:", "payments.", "openRealGiftCatalog",
+                     "loadGramWallet:", "NSURLSession", "performSelector:", "insertMessage:"):
+            self.assertNotIn(call, local)
+        profile = (UPSTREAM / "app/features/profile/exteria_profile_details.m").read_text(encoding="utf-8")
+        self.assertIn("_own ? LarpLocalBalance(_session) : nil", profile)
+        self.assertIn("if (_local)", profile)
+
+    def test_ukrainian_strings(self):
+        import re
+        folder = UPSTREAM / "resources/localization"
+        def strings(lang):
+            text = (folder / (lang + ".lproj") / "Localizable.strings").read_text(encoding="utf-8")
+            return dict(re.findall(r'^"([^"]+)"\s*=\s*"(.*)";', text, re.M))
+        en, uk = strings("en"), strings("uk")
+        self.assertTrue(len(en) > 2900 and en.keys() <= uk.keys())
+        for key in en:
+            fmt = r"%[0-9.$+luz-]*[@difgus%]"
+            self.assertEqual(re.findall(fmt, en[key]), re.findall(fmt, uk[key]), key)
+        self.assertEqual(uk["tab.calls"], "Виклики")
+        self.assertEqual(uk["settings.myprofile"], "Мій профіль")
+        self.assertEqual(uk["larp.local"], "Локально")
+
     def test_exact_graph(self):
         text = profile((UPSTREAM / "meow.toml").read_text())
         graph = tomllib.loads(text)
@@ -50,7 +80,7 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(p["CFBundleShortVersionString"], STOCK_MARKETING_VERSION)
         self.assertEqual(p["CFBundleVersion"], STOCK_BUILD_VERSION)
         self.assertEqual(STOCK_MARKETING_VERSION, "3.9.0")
-        self.assertEqual(STOCK_BUILD_VERSION, "3.9.6")
+        self.assertEqual(STOCK_BUILD_VERSION, "3.9.7")
         self.assertEqual(p["MinimumOSVersion"], IOS_TARGET)
         self.assertEqual(p["UIBackgroundModes"], ["audio"])
         self.assertEqual(p["UIRequiredDeviceCapabilities"], ["arm64"])
@@ -110,7 +140,7 @@ class StockBuildTests(unittest.TestCase):
 
     def test_deny_stale_build_or_changed_service_version(self):
         with TemporaryDirectory() as tmp:
-            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.6")):
+            for field, value in (("CFBundleVersion", "3.9.0"), ("CFBundleShortVersionString", "3.9.7")):
                 path = Path(tmp) / (field + ".ipa")
                 self.fixture(path, manifest={field:value})
                 with self.assertRaises(InvalidIPA):

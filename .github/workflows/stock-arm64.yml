@@ -31,7 +31,9 @@ jobs:
       github.repository_id == '1516301486' &&
       github.repository_owner_id == '314584898' &&
       github.actor_id == '314584898' && github.event.sender.id == 314584898 &&
-      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      github.run_attempt == '1' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.ref == 'refs/heads/run10-native-smoke' && github.event_name == 'workflow_dispatch' && inputs.mode == 'smoke')) &&
       (
         (github.event_name == 'workflow_dispatch' && inputs.source_sha == github.sha) ||
         (github.event_name == 'push' && github.event.before == '5a2d416040c08960ee92e14863b2029925622eac' &&
@@ -121,7 +123,7 @@ jobs:
           fi
       - name: Package the exact audited native source
         id: release
-        if: steps.deps.outputs.result == 'success' && env.MODE == 'package'
+        if: github.ref == 'refs/heads/main' && steps.deps.outputs.result == 'success' && env.MODE == 'package'
         env:
           VISUALGRAM_AUDITED_SOURCE_SHA: ${{ steps.fork.outputs.commit }}
           EXTERIA_API_ID: ${{ secrets.EXTERIA_API_ID }}

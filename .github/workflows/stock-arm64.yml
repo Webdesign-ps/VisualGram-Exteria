@@ -1,0 +1,158 @@
+name: VisualGram Exteria stock ARM64
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        description: Native compile test or audited private IPA
+        default: package
+        options:
+          - smoke
+          - package
+      source_sha:
+        type: string
+        required: true
+        description: Exact reviewed main commit
+
+permissions:
+  contents: read
+concurrency:
+  group: visualgram-exteria-stock
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Webdesign-ps/VisualGram-Exteria' &&
+      github.repository_id == '1516301486' &&
+      github.repository_owner_id == '314584898' &&
+      github.actor_id == '314584898' && github.event.sender.id == 314584898 &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      inputs.source_sha == github.sha
+    runs-on: xcode-27
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    env:
+      MODE: ${{ inputs.mode }}
+      EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Check out exact reviewed source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 1
+      - name: Establish runner and immutable fingerprints
+        id: identity
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SOURCE_SHA" =~ ^[a-f0-9]{40}$ && "$EXPECTED_SOURCE_SHA" == "$(git rev-parse HEAD)" ]]
+          [[ "$(uname -sm)" == "Darwin arm64" ]]
+          test "$(xcodebuild -version | head -1)" = "Xcode 27.1"
+          work="$RUNNER_TEMP/exteria-private-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 0700 "$work"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; "$(xcrun --sdk iphoneos --find clang)" --version; } |
+              shasum -a 256 | awk '{print "sdk=" $1}' >> "$GITHUB_OUTPUT"
+      - name: Verify pinned recipient before any build
+        run: |
+          bash stock/install_age.sh "${{ steps.identity.outputs.work }}" stock/age-recipient.txt stock/age-recipient.sha256
+      - name: Reconstruct exact audited fork without credential access
+        id: fork
+        run: |
+          set -euo pipefail
+          work="${{ steps.identity.outputs.work }}"
+          bash stock/bootstrap_source.sh "$work/source"
+          printf 'commit=%s\n' "$(git -C "$work/source" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Restore only credential-free public dependency outputs
+        id: public-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ steps.identity.outputs.work }}/cache/public-deps
+          key: exteria-public-deps-v1-${{ steps.identity.outputs.sdk }}-${{ hashFiles('stock/build_macos.sh','stock/prepare.py','stock/source-lock.json') }}
+      - name: Build and verify public dependencies without credential access
+        id: deps
+        run: |
+          set -uo pipefail
+          work="${{ steps.identity.outputs.work }}"
+          if bash stock/build_macos.sh deps "$work/source" "$work/cache" > "$work/full-private-build.log" 2>&1; then
+            echo 'result=success' >> "$GITHUB_OUTPUT"
+            echo 'Xcode arm64 preflight and public dependencies succeeded.'
+          else
+            echo 'result=failure' >> "$GITHUB_OUTPUT"
+            echo 'Dependency preflight failed. Its diagnostic will be encrypted.'
+          fi
+      - name: Save only verified dependency prefixes before credential access
+        if: steps.deps.outputs.result == 'success' && steps.public-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ steps.identity.outputs.work }}/cache/public-deps
+          key: ${{ steps.public-cache.outputs.cache-primary-key }}
+      - name: Native smoke with dummy credentials only
+        id: smoke
+        if: steps.deps.outputs.result == 'success' && inputs.mode == 'smoke'
+        run: |
+          set -uo pipefail
+          work="${{ steps.identity.outputs.work }}"
+          if bash stock/build_macos.sh smoke "$work/source" "$work/cache" >> "$work/full-private-build.log" 2>&1; then
+            echo 'result=success' >> "$GITHUB_OUTPUT"
+          else
+            echo 'result=failure' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package the exact audited native source
+        id: release
+        if: steps.deps.outputs.result == 'success' && inputs.mode == 'package'
+        env:
+          VISUALGRAM_AUDITED_SOURCE_SHA: ${{ steps.fork.outputs.commit }}
+          EXTERIA_API_ID: ${{ secrets.EXTERIA_API_ID }}
+          EXTERIA_API_HASH: ${{ secrets.EXTERIA_API_HASH }}
+        run: |
+          set -uo pipefail
+          work="${{ steps.identity.outputs.work }}"
+          if bash stock/build_macos.sh package "$work/source" "$work/cache" >> "$work/full-private-build.log" 2>&1; then
+            echo 'result=success' >> "$GITHUB_OUTPUT"
+          else
+            echo 'result=failure' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Encrypt success artifact or diagnostic without public logs
+        id: envelope
+        run: |
+          set -euo pipefail
+          umask 077
+          work="${{ steps.identity.outputs.work }}"
+          result='failure'
+          if [[ "${{ steps.deps.outputs.result }}" == success ]]; then
+            if [[ "$MODE" == smoke && "${{ steps.smoke.outputs.result }}" == success ]] ||
+               [[ "$MODE" == package && "${{ steps.release.outputs.result }}" == success ]]; then
+              result='success'
+            fi
+          fi
+          if [[ -s "$work/cache/stock-private-build.log" ]]; then
+            cat "$work/cache/stock-private-build.log" >> "$work/full-private-build.log"
+          fi
+          python3 stock/ci_result.py "$work/age" "$work" "$MODE" "$result"
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - name: Upload only the authenticated ciphertext
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: VisualGram-Exteria-Encrypted-${{ github.run_number }}
+          path: |
+            ${{ steps.identity.outputs.work }}/encrypted/result.tar.age
+            ${{ steps.identity.outputs.work }}/encrypted/CIPHERTEXT-RECEIPT.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Clean ephemeral material
+        if: always() && steps.identity.outputs.work != ''
+        run: |
+          set -euo pipefail
+          work="${{ steps.identity.outputs.work }}"
+          test "$work" = "$RUNNER_TEMP/exteria-private-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf -- "$work"
+      - name: Reflect the actual compile or package result
+        run: test "${{ steps.envelope.outputs.result }}" = success

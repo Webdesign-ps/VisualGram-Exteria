@@ -101,7 +101,7 @@ def run(source: Path, meow: Path) -> int:
             checks=list(pool.map(checked,sorted(candidates.items())))
     for path,rc,log in checks:
         if rc:
-            print(f"FAILED NATIVE SYNTAX CHECK: {path}\n{log[:12000]}")
+            print(f"FAILED NATIVE SYNTAX CHECK: {path}\n{log}")
     failed=sum(rc!=0 for _,rc,_ in checks)
     changed_ok=sum(rc==0 and rel in app_changes for rel,rc,_ in checks)
     print(f"Actual iPhoneOS full graph syntax preflight: {len(checks)-failed}/{len(checks)} C/ObjC/C++ units; "

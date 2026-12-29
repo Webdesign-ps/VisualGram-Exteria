@@ -30,9 +30,9 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=b85235cef23affdab6e13425fd36fdd0dd487850
+parent=52e5eec62e8d3c01d0a7806c0cd6c1d7dda147ac
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/age-recipient.sha256\nM\tstock/age-recipient.txt\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nM\tstock/native_preflight.py' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/codemagic_build.sh\nM\tstock/native_preflight.py' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
 printf '%s  %s\n' 'cf5968baf31a5647df896a6de93e3858f5fa47bc98b0fb742826e80cd2bbc6f8' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'

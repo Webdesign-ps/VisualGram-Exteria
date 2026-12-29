@@ -99,7 +99,7 @@ index 37245267632bb471cfec9919c154bcf9d2adfcb6..7caad1490078b326bda240986eade218
          else if (hasPhoto && index == at++) [profile confirmDeletePhoto];
          else [profile confirmSignOut];
 diff --git a/app/features/chats/exteria_settings_controller.m b/app/features/chats/exteria_settings_controller.m
-index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..743650f0c5475c47fa2e38e0bc08313339210aab 100644
+index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..b9c35321967d880f928d3a7100a48596f7141e5b 100644
 --- a/app/features/chats/exteria_settings_controller.m
 +++ b/app/features/chats/exteria_settings_controller.m
 @@ -4,6 +4,7 @@
@@ -119,7 +119,7 @@ index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..743650f0c5475c47fa2e38e0bc083133
      NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
  #if defined(__arm64__)
      NSString *architecture = @"arm64";
-@@ -503,11 +502,17 @@ static NSString *const ExteriaDevicesCountKey = @"exteria.devices.count";
+@@ -503,18 +502,24 @@ static NSString *const ExteriaDevicesCountKey = @"exteria.devices.count";
  #endif
      NSString *version = [NSString stringWithFormat:NSLocalizedString(@"settings.version.line", nil), [info objectForKey:@"CFBundleShortVersionString"], architecture];
      version = [version stringByAppendingString:@"\nuse senko by sqmrak btw"];
@@ -138,6 +138,14 @@ index 79356cfa9e899d5de9bb906472ed3deb5c9ce350..743650f0c5475c47fa2e38e0bc083133
      if (ExteriaThemeIsApple()) {
          [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:[NSArray arrayWithObject:[self myProfileRow]]]];
          NSArray *profile = [NSArray arrayWithObjects:account, devices, folders, nil];
+         NSArray *preferences = [NSArray arrayWithObjects:notifications, privacy, data, chats, stickers, power, language, nil];
+         [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:profile]];
+         [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:preferences]];
+-        ExteriaSettingsSection *support = [ExteriaSettingsSection sectionWithHeader:nil footer:version rows:[NSArray arrayWithObjects:passcode, update, look, nil]];
++        ExteriaSettingsSection *support = [ExteriaSettingsSection sectionWithHeader:nil footer:version rows:[NSArray arrayWithObjects:passcode, look, nil]];
+         support.centerFooter = YES;
+         [sections addObject:support];
+     } else {
 @@ -632,6 +637,11 @@ static NSString *const ExteriaDevicesCountKey = @"exteria.devices.count";
  #define ENTRY(t_, p_, s_, k_, a_) [entries addObject:[self resultWithTitle:t_ path:p_ symbol:s_ tone:k_ tap:a_]]
      if (ExteriaThemeIsApple()) [entries addObject:[self myProfileRow]];

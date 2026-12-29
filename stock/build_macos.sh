@@ -131,7 +131,9 @@ fi
 "$dep/bin/meow" --version
 printf 'Public dependencies ready: %ds\n' "$(( $(date +%s) - stage_start ))"
 if [[ "$mode" == deps ]]; then
-    python3 "$here/native_preflight.py" "$source_dir"
+    python3 "$here/prepare.py" "$source_dir"
+    python3 "$here/native_preflight.py" "$source_dir" "$dep/bin/meow"
+    printf '%s\n' "$(git -C "$source_dir" rev-parse HEAD)/$sdk_fingerprint" > "$cache/native-syntax.checked"
     exit 0
 fi
 
@@ -140,8 +142,16 @@ grep -Fq 'VisualGramPluginsDisabled' "$source_dir/app/platform/exteria_plugins.m
     { echo 'Missing the reviewed stock plugin bridge cut.' >&2; exit 2; }
 python3 "$here/prepare.py" "$source_dir"
 export MEOW_CACHE="$cache/private-meow-objects/$sdk_fingerprint"
+source_sha="$(git -C "$source_dir" rev-parse HEAD)"
+[[ "$(cat "$cache/native-syntax.checked")" == "$source_sha/$sdk_fingerprint" ]]
+[[ -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]]
+cred_header="$source_dir/build/generated/exteria_credentials.h"
+cred_obj1="$source_dir/build/obj/arm64/app/app/net/exteria_session.m.o"
+cred_obj2="$source_dir/build/obj/arm64/app/app/net/exteria_media_link.m.o"
+binary="$source_dir/build/arm64/Exteria"
 if [[ "$mode" == smoke ]]; then
     # A compile-only input. Deliberately unsuitable for a real Telegram login.
+    [[ ! -e "$cred_header" && ! -e "$binary" && ! -e "$cache/native-smoke.checked" ]]
     export EXTERIA_API_ID=1
     export EXTERIA_API_HASH=00000000000000000000000000000000
 else
@@ -150,21 +160,63 @@ else
     [[ "$app_hash" != 00000000000000000000000000000000 ]] || exit 2
     audited="${VISUALGRAM_AUDITED_SOURCE_SHA:-}"
     [[ "$audited" =~ ^[a-f0-9]{40}$ && "$(git -C "$source_dir" rev-parse HEAD)" == "$audited" ]]
-    [[ -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]]
+    [[ "$(cat "$cache/native-smoke.checked")" == "$source_sha/$sdk_fingerprint" ]]
+    [[ -f "$cred_header" && -f "$cred_obj1" && -f "$cred_obj2" && -f "$binary" ]]
+    # Force regeneration of the only two source units which include the API header
+    # and the link product; all public dependency objects remain incremental.
+    rm -- "$cred_header" "$cred_obj1" "$cred_obj2" "$binary"
+    rm -f -- "$cred_obj1.d" "$cred_obj2.d"
     export EXTERIA_API_ID="$app_id" EXTERIA_API_HASH="$app_hash"
     unset app_id app_hash
 fi
 app_start="$(date +%s)"
-# Never publish this log or the private Meow object cache. The compiled app embeds the API input.
-"$dep/bin/meow" -C "$source_dir" -f meow-stock.toml build app stage -j "$EXTERIA_JOBS" \
+# Never run/import the app; compile and link only, without touching launch assets.
+# Any generated objects, credentials and build logs remain in the private VM.
+"$dep/bin/meow" -C "$source_dir" -f meow-stock.toml build app -j "$EXTERIA_JOBS" \
     >"$cache/stock-private-build.log" 2>&1 ||
     { echo 'Stock compile failed; inspect private build log.' >&2; exit 1; }
+# Check exact generated header and both rebuilt object strings, then linked binary.
+# The guarded process reads env values without printing them or returning them.
+python3 - "$cred_header" "$cred_obj1" "$cred_obj2" "$binary" <<'PYCODE'
+import os,sys
+from pathlib import Path
+app_id,app_hash=os.environ["EXTERIA_API_ID"],os.environ["EXTERIA_API_HASH"]
+header=f'#define EXTERIA_API_ID {app_id}\n#define EXTERIA_API_HASH "{app_hash}"\n'.encode('ascii')
+if Path(sys.argv[1]).read_bytes()!=header: raise SystemExit('generated credential header mismatch')
+marker=app_hash.encode('ascii')+b'\0'
+for path in sys.argv[2:]:
+    data=Path(path).read_bytes()
+    if marker not in data or (app_hash!='0'*32 and b'0'*32+b'\0' in data):
+        raise SystemExit('credential-bearing object or binary mismatch')
+print('Expected credential header, objects and link product verified (values not logged).')
+PYCODE
 unset EXTERIA_API_ID EXTERIA_API_HASH
-xcrun lipo "$source_dir/build/arm64/Exteria" -verify_arch arm64
-xcrun vtool -show-build "$source_dir/build/arm64/Exteria" | grep -E 'platform +IOS$'
-printf 'Native stock application compiled: %ds\n' "$(( $(date +%s) - app_start ))"
-[[ "$mode" != smoke ]] || exit 0
+xcrun lipo "$binary" -verify_arch arm64
+xcrun vtool -show-build "$binary" | grep -E 'platform +IOS$'
+[[ -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]]
+printf 'Native stock application compiled and linked: %ds\n' "$(( $(date +%s) - app_start ))"
+if [[ "$mode" == smoke ]]; then
+    printf '%s\n' "$source_sha/$sdk_fingerprint" > "$cache/native-smoke.checked"
+    exit 0
+fi
 
+# All 35 black launch PNGs are already pinned in the upstream source. Validate
+# actual dimensions against the checked-in graph and stage those exact bytes.
+# This avoids regenerating tracked assets, and staging gets no application inputs.
+python3 - "$source_dir" <<'PYCODE'
+from pathlib import Path
+import struct,sys,tomllib
+src=Path(sys.argv[1]); graph=tomllib.loads((src/'meow-stock.toml').read_text()); images=graph['launch']['main']['images']
+expected={im['name']:(im['width']*im['scale'],im['height']*im['scale']) for im in images}
+root=src/'resources/launch'
+assert len(expected)==35 and {p.name for p in root.glob('*.png')}==set(expected)
+for name,dims in expected.items():
+    with (root/name).open('rb') as f: header=f.read(24)
+    assert header[:16]==b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' and struct.unpack('>II',header[16:24])==dims, 'launch asset mismatch: '+name
+print('All 35 reviewed launch PNG dimensions verified.')
+PYCODE
+bash "$source_dir/scripts/stage_bundle.sh" "$source_dir/build/stage/Exteria.app"
+[[ -z "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]]
 # Packaging is not authorization to upload or use live credentials for testing.
 EXTERIA_OPENSSL_LICENSE="$dep/src/openssl-3.5.9/LICENSE.txt" python3 "$here/ipa.py" pack "$source_dir" "$cache/VisualGram-Exteria.ipa"
 python3 "$here/ipa.py" verify "$cache/VisualGram-Exteria.ipa"

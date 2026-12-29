@@ -15,7 +15,7 @@ export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # No dynamic provider IDs enter a shell path or command. Enforce the immutable
-# parent and exactly the 3 new provider files, with no other app/source changes.
+# parent and exactly the six reviewed retry files, with no other repository changes.
 [[ "${CM_BRANCH-}" == main && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
 [[ -n "${CM_BUILD_STARTED_BY-}" ]]
 case "${CM_WORKFLOW_NAME-}" in
@@ -30,18 +30,18 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=b417696e37a34d29e17cbb39c3f9282599c0f88b
+parent=25c645ff3afab5e956ca4f612534bb7ae5a53773
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'A\tcodemagic.yaml\nA\tstock/codemagic_build.sh\nA\tstock/codemagic_receipt.py' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/build_macos.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nM\tstock/exteria-visualgram.patch\nM\tstock/native_preflight.py\nM\tstock/source-lock.json' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' '0b0adf6725c41f5a8f55d82a4d0e8e943387f183446805abebb5e34f64bfe833' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' 'ec362bc652de5419809fc924f26b2839bca050ec1fcc1cb6e23f8a1b5bec6666' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="e225d5aee081f7dcd319124460586d60853d06ee"
-assert v["source_tree"]=="4d3c5439e3e20ba97e7a2c102983d2fd173ee3ff"
+assert v["fork_commit"]=="dbc6992ff12ec2c27d69ee3c7359ef184ebb9fa8"
+assert v["source_tree"]=="99202de201c1e865621998f6cfc125967e5ddd13"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -106,19 +106,29 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
     if ensure_tools >>"$log" 2>&1; then
         stage=preflight
         if bash stock/build_macos.sh deps "$work/source" "$work/cache" >>"$log" 2>&1; then
-            echo 'All public dependencies and native source preflight passed.'
-            stage=credentials
-            # Validate and actually expose the two shell-local values only here.
-            if [[ "$vg_app_id" =~ ^[1-9][0-9]{0,9}$ && "$vg_app_hash" =~ ^[a-f0-9]{32}$ &&
-                  "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
-                stage=package
-                if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                    VISUALGRAM_AUDITED_SOURCE_SHA=e225d5aee081f7dcd319124460586d60853d06ee \
-                    bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
-                    result=success
+            echo 'All public dependencies and 856-unit native syntax preflight passed.'
+            stage=smoke
+            # Compile AND link the complete app with a synthetic non-login ID.
+            # Reuse this same private VM's incremental objects for the real build.
+            if bash stock/build_macos.sh smoke "$work/source" "$work/cache" >>"$log" 2>&1; then
+                if [[ -s "$work/cache/stock-private-build.log" ]]; then
+                    cat "$work/cache/stock-private-build.log" >>"$log"
                 fi
-            else
-                printf 'Required secure application credentials missing or malformed; no package started.\n' >>"$log"
+                rm -f -- "$work/cache/stock-private-build.log"
+                echo 'Complete dummy native arm64 app compiled and linked; app not run.'
+                stage=credentials
+                # Validate and actually expose the two shell-local values only here.
+                if [[ "$vg_app_id" =~ ^[1-9][0-9]{0,9}$ && "$vg_app_hash" =~ ^[a-f0-9]{32}$ &&
+                      "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
+                    stage=package
+                    if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=dbc6992ff12ec2c27d69ee3c7359ef184ebb9fa8 \
+                        bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
+                        result=success
+                    fi
+                else
+                    printf 'Required secure application credentials missing or malformed; no package started.\n' >>"$log"
+                fi
             fi
         fi
     fi

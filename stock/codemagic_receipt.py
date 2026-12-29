@@ -16,7 +16,7 @@ import zipfile
 from ipa import PREFIX, EXECUTABLE, verify
 
 REPO = "Webdesign-ps/VisualGram-Exteria"
-FORK = "e225d5aee081f7dcd319124460586d60853d06ee"
+FORK = "dbc6992ff12ec2c27d69ee3c7359ef184ebb9fa8"
 RECIPIENT = "70daefe181aa732e3a1b868891b6228f2216426e83d3db6f466a4d700f59d317"
 SDK = 0x001A0500
 
@@ -60,7 +60,7 @@ def require_sdk(ipa: Path) -> str:
 
 def envelope(age: Path, work: Path, dest: Path, result: str, stage: str, ident: dict,
              expected_recipient: str = RECIPIENT) -> None:
-    if result not in {"success", "failure"} or stage not in {"bootstrap", "tools", "preflight", "credentials", "package"}:
+    if result not in {"success", "failure"} or stage not in {"bootstrap", "tools", "preflight", "smoke", "credentials", "package"}:
         raise ValueError("invalid result stage")
     if result == "success" and stage != "package":
         raise ValueError("only complete package may succeed")

@@ -1,8 +1,9 @@
 {
-  "fork_commit": "e225d5aee081f7dcd319124460586d60853d06ee",
-  "patch_sha256": "425d353d027c888aff5137a8ede28868d1f0f3452d3216989fd813d0c6df4d0d",
+  "fork_commit": "dbc6992ff12ec2c27d69ee3c7359ef184ebb9fa8",
+  "patch_sha256": "4f78dc64b9896a2df013233781eb7077c13c0cb07d27ffccc8d22cb874f88049",
   "privacy_patch_sha256": "d3891394ca45e142cc580d48ad635ae0ce551aeb9abeb9bdaac656280f6bffc9",
-  "source_tree": "4d3c5439e3e20ba97e7a2c102983d2fd173ee3ff",
+  "settings_row_fix_sha256": "33a0ecbde32ea576cd62986fe9a9e9bf57df81cb56600f600bdb0a171e3df7a7",
+  "source_tree": "99202de201c1e865621998f6cfc125967e5ddd13",
   "upstream": "https://github.com/sqmrak/exteria.git",
   "upstream_commit": "1b6dd2565ca322dbe0174851c464d706d092eb86",
   "upstream_tag": "v3.9.0-stable",

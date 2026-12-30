@@ -1,0 +1,112 @@
+diff --git a/app/features/chats/exteria_message_cell.m b/app/features/chats/exteria_message_cell.m
+index fdfe1f2..2aab0c4 100644
+--- a/app/features/chats/exteria_message_cell.m
++++ b/app/features/chats/exteria_message_cell.m
+@@ -2026,7 +2026,10 @@ static UIColor *ExteriaNightGradientColor(unsigned step) {
+             _giftService.text = gift.stars > 0 ? [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for ★ %lld",@"Ви надіслали подарунок за ★ %lld"),gift.stars]
+                 : (months ? [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for %@",@"Ви надіслали подарунок за %@"),gift.localPriceText.length ? gift.localPriceText : (months == 3 ? @"17.99 USD" : months == 6 ? @"22.99 USD" : @"39.99 USD")]
+                    : ExteriaLarpText(@"Premium gift",@"Подарунок Premium"));
+-            if (gift.localGramPrice) _giftService.text = [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for %lld GRAM",@"Ви надіслали подарунок за %lld GRAM"),gift.stars];
++            if (gift.localGramPrice) {
++                NSString *gramAmount = [NSDecimalNumber decimalNumberWithMantissa:(unsigned long long)MAX(0LL,gift.gramPrice) exponent:-9 isNegative:NO].stringValue;
++                _giftService.text = [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for %@ GRAM",@"Ви надіслали подарунок за %@ GRAM"),gramAmount];
++            }
+             CGFloat w = MIN(item.bubbleFrame.size.width+32,ceil(_giftService.intrinsicContentSize.width)+20);
+             _giftService.frame = CGRectMake(CGRectGetMidX(item.bubbleFrame)-w/2,6,w,23);
+             ExteriaPerson *sender = gift.localSender;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 1dd012d..725ffbf 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1712,8 +1712,8 @@ static void LarpStyleMarketChip(UIButton *chip) {
+     for (NSInteger index=0;index<5;index++) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+index];
+         if (!chip || chip.hidden) continue;
+-        CGFloat label=ceil([chip.titleLabel.text sizeWithFont:chip.titleLabel.font].width);
+-        CGFloat icon=chip.currentImage?chip.currentImage.size.width+6:0;
++        CGFloat label=ceil([chip.currentTitle sizeWithFont:chip.titleLabel.font].width);
++        CGFloat icon=index<4?24:0;
+         CGFloat width=label+icon+28;
+         chip.frame=CGRectMake(x,y,width,LARP_MARKET_FILTER_HEIGHT);
+         x+=width+LARP_MARKET_FILTER_GAP;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 3197193..d9ad25b 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -531,7 +531,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     _resultSupply = [supplyRow[1] retain];
+     _resultView.hidden = YES;
+     [scroll addSubview:_resultView];
+-    _actionButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _actionButton = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _actionButton.frame = CGRectMake(16, 532, w - 32, 52);
+     _actionButton.backgroundColor = ExteriaColorAccent();
+     _actionButton.layer.cornerRadius = 26;
+@@ -625,7 +625,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     [scroll addSubview:LarpSheetFeatureRow(@"💎", ExteriaLarpText(@"Shimmering badge", @"Мерцаючий значок"), ExteriaLarpText(@"The gift will be shown next to your name as a shining badge.", @"Подарунок відображатиметься поряд із вашим ім'ям у вигляді сяючого значка."), 306, w)];
+     [scroll addSubview:LarpSheetFeatureRow(@"🖼", ExteriaLarpText(@"Unique profile design", @"Унікальне оформлення профілю"), ExteriaLarpText(@"Profile color and background emoji change to the gift's backdrop and pattern.", @"Колір і фоновий емодзі в профілі змінюються на фон і візерунок подарунка."), 372, w)];
+     [scroll addSubview:LarpSheetFeatureRow(@"✅", ExteriaLarpText(@"Owner status confirmation", @"Підтвердження статусу власника"), ExteriaLarpText(@"Tapping the gift badge opens information about it and its owner.", @"При натисканні на значок подарунка відкриється інформація про нього та його власника."), 438, w)];
+-    _actionButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _actionButton = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _actionButton.frame = CGRectMake(16, 532, w - 32, 52);
+     _actionButton.backgroundColor = ExteriaColorAccent();
+     _actionButton.layer.cornerRadius = 26;
+@@ -875,7 +875,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     [sendNow setTitle:ExteriaLarpText(@"Send Now", @"Надіслати зараз") forState:UIControlStateNormal];
+     [sendNow addTarget:self action:@selector(showPayment) forControlEvents:UIControlEventTouchUpInside];
+     [card addSubview:sendNow];
+-    _publicButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _publicButton = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _publicButton.frame = CGRectMake((w - 210) / 2, 492, 26, 26);
+     _publicButton.layer.cornerRadius = 13;
+     _publicButton.layer.borderWidth = 1.5;
+@@ -924,6 +924,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     pill.layer.cornerRadius = 16;
+     _balancePill = [LarpSheetLabel(@"★ —", ExteriaFontSemibold(14), [UIColor whiteColor]) retain];
+     _balancePill.textAlignment = NSTextAlignmentCenter;
++    _balancePill.adjustsFontSizeToFitWidth = YES;
+     [_balancePill sizeToFit];
+     pill.frame = CGRectMake((w - _balancePill.bounds.size.width - 36) / 2, 16, _balancePill.bounds.size.width + 36, 32);
+     _balancePill.frame = pill.bounds;
+@@ -934,7 +935,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     _paymentCard.layer.cornerRadius = 24;
+     _paymentCard.clipsToBounds = YES;
+     [_paymentOverlay addSubview:_paymentCard];
+-    _starsTab = [UIButton buttonWithType:UIButtonTypeCustom];
++    _starsTab = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _starsTab.frame = CGRectMake(16, 14, 112, 32);
+     _starsTab.layer.cornerRadius = 16;
+     _starsTab.titleLabel.font = ExteriaFontSemibold(14);
+@@ -942,7 +943,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     [_starsTab setTitle:ExteriaLarpText(@"Pay in Stars", @"Платити зірками") forState:UIControlStateNormal];
+     [_starsTab addTarget:self action:@selector(tabTapped:) forControlEvents:UIControlEventTouchUpInside];
+     [_paymentCard addSubview:_starsTab];
+-    _gramsTab = [UIButton buttonWithType:UIButtonTypeCustom];
++    _gramsTab = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _gramsTab.frame = CGRectMake(136, 14, 112, 32);
+     _gramsTab.layer.cornerRadius = 16;
+     _gramsTab.titleLabel.font = ExteriaFontSemibold(14);
+@@ -974,7 +975,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     _paymentBody.numberOfLines = 3;
+     _paymentBody.frame = CGRectMake(20, 172, w - 88, 66);
+     [_paymentCard addSubview:_paymentBody];
+-    _buyButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _buyButton = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _buyButton.frame = CGRectMake(16, 248, w - 80, 52);
+     _buyButton.backgroundColor = ExteriaColorAccent();
+     _buyButton.layer.cornerRadius = 26;
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index b161e59..f82c0e8 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -64,6 +64,10 @@ class GiftParticles(unittest.TestCase):
+   geo=read("app/features/gifts/exteria_larp_market_geometry.h")
+   self.assertIn("LARP_MARKET_FILTER_EDGE 16.0",geo)
+   self.assertIn("LARP_MARKET_FILTER_HEIGHT 38.0",geo)
++  self.assertIn("[[UIButton buttonWithType:UIButtonTypeCustom] retain]",detail)
++  self.assertIn("chip.currentTitle",C)
++  cell=read("app/features/chats/exteria_message_cell.m")
++  self.assertIn("decimalNumberWithMantissa:(unsigned long long)MAX(0LL,gift.gramPrice)",cell)
+   self.assertIn("refreshPinnedGiftBubbles",profile)
+   self.assertIn("ExteriaFakeUsername",profile)
+   detail=read("app/features/gifts/exteria_gift_detail_controller.m")

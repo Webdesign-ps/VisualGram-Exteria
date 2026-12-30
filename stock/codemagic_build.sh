@@ -30,18 +30,18 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=fff4f38b6f582433a4b5dc24ff37854dd6b0522b
+parent=fe168046d5b802e22ffe5be5bead3050835672d8
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run37.patch\nM\tstock/source-lock.json' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run38.patch\nM\tstock/source-lock.json' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' 'b0449b9ebfbf4a0ed11678428975cb10221182086024afd0f71e7b5daf5a0e20' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' '82d78b170800102d11546d5904352f93b5fd2ea52bd3bc53392508d23eb727a4' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="0939ecad334fcb48f720b9074c7f6ef0e2cb555e"
-assert v["source_tree"]=="2eba12136c7b324ba697b7ac8c5e02ecc02f566e"
+assert v["fork_commit"]=="7639732c204502bce58cfa73932b5980851581a3"
+assert v["source_tree"]=="4124795c1d862d4df83dc83947df92fbfecaa875"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -125,7 +125,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
                       "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
                     stage=package
                     if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                        VISUALGRAM_AUDITED_SOURCE_SHA=0939ecad334fcb48f720b9074c7f6ef0e2cb555e \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=7639732c204502bce58cfa73932b5980851581a3 \
                         bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
                         result=success
                     fi

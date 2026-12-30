@@ -1,0 +1,1413 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index fb84e4c54b859f323a363baa40fb371e4d1654c6..1a113179bab400c34a0af0a4a28a99067ca707bd 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -5,6 +5,10 @@
+ #import "exteria_gift_compose_controller.h"
+ #include "exteria_gift_grid.h"
+ #include "exteria_larp_market_geometry.h"
++#include "exteria_larp_gift_particles.h"
++#import "exteria_avatar_view.h"
++#include "exteria_larp_attachment_geometry.h"
++#import "exteria_blur.h"
+ #import "exteria_language.h"
+ #import "exteria_gift_grid_view.h"
+ #import "exteria_gift_tiles.h"
+@@ -38,24 +42,144 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [s appendAttributedString:[[[NSAttributedString alloc] initWithString:[@" " stringByAppendingString:text ?: @"—"]] autorelease]];
+     return s;
+ }
++/* A single bounded, compositor-driven field. No per-frame timers,
++   per-particle UILabels or network artwork. Each sprite has a different
++   phase and a fade-out before reappearing near the recipient. */
++@interface LarpRecipientParticleField : UIView {
++    CALayer *_fieldLayer;
++    BOOL _fieldVisible;
++    CGRect _avatarFrame;
++    CGSize _builtSize;
++    CGRect _builtAvatar;
++}
++- (void)setFieldVisible:(BOOL)visible;
++- (void)setAvatarFrame:(CGRect)frame;
++@end
++
++@implementation LarpRecipientParticleField
++- (id)initWithFrame:(CGRect)frame {
++    if (!(self = [super initWithFrame:frame])) return nil;
++    self.userInteractionEnabled = NO;
++    self.isAccessibilityElement = NO;
++    self.clipsToBounds = YES;
++    self.backgroundColor = [UIColor clearColor];
++    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++    [center addObserver:self selector:@selector(motionChanged:) name:ExteriaLiteModeDidChangeNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationWillResignActiveNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationDidEnterBackgroundNotification object:nil];
++    NSString *reduce = ExteriaReduceMotionChangedNotification();
++    if (reduce) [center addObserver:self selector:@selector(motionChanged:) name:reduce object:nil];
++    if (@available(iOS 9.0,*)) [center addObserver:self selector:@selector(motionChanged:)
++        name:NSProcessInfoPowerStateDidChangeNotification object:nil];
++    return self;
++}
++
++- (void)tearDownField {
++    for (CALayer *sprite in _fieldLayer.sublayers) [sprite removeAllAnimations];
++    [_fieldLayer removeFromSuperlayer];
++    [_fieldLayer release]; _fieldLayer = nil;
++}
++- (void)dealloc {
++    [[NSNotificationCenter defaultCenter] removeObserver:self];
++    [self tearDownField];
++    [super dealloc];
++}
++- (void)motionChanged:(NSNotification *)notification {
++    if ([notification.name isEqualToString:UIApplicationWillResignActiveNotification] ||
++        [notification.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) {
++        [self tearDownField]; return;
++    }
++    [self refreshField];
++}
++- (void)setFieldVisible:(BOOL)visible {
++    _fieldVisible = visible;
++    [self refreshField];
++}
++- (void)setAvatarFrame:(CGRect)frame {
++    if (CGRectEqualToRect(_avatarFrame, frame)) return;
++    _avatarFrame = frame;
++    [self refreshField];
++}
++- (void)didMoveToWindow {
++    [super didMoveToWindow];
++    [self refreshField];
++}
++- (void)layoutSubviews {
++    [super layoutSubviews];
++    [self refreshField];
++}
++- (void)refreshField {
++    CGSize size = self.bounds.size;
++    unsigned count = larp_gift_particle_count(size.width,size.height);
++    if (!_fieldVisible || !self.window || !count || CGRectIsEmpty(_avatarFrame) ||
++        !ExteriaGiftDecorativeMotionAllowed()) { [self tearDownField]; return; }
++    if (_fieldLayer && CGSizeEqualToSize(size,_builtSize) && CGRectEqualToRect(_avatarFrame,_builtAvatar)) return;
++    [self tearDownField];
++    _builtSize = size; _builtAvatar = _avatarFrame;
++    _fieldLayer = [[CALayer alloc] init];
++    _fieldLayer.frame = self.bounds;
++    _fieldLayer.masksToBounds = YES;
++    [self.layer addSublayer:_fieldLayer];
++    UIImage *miniStar = ExteriaStarsGlyph(18), *glint = ExteriaGoldGlintImage(18);
++    CGFloat cx = CGRectGetMidX(_avatarFrame), cy = CGRectGetMidY(_avatarFrame), radius = CGRectGetWidth(_avatarFrame)*.5;
++    for (unsigned i=0;i<count;i++) {
++        larp_gift_particle spec = larp_gift_particle_spec(i,size.width,size.height,cx,cy,radius);
++        CALayer *sprite = [CALayer layer];
++        sprite.contents = (id)(spec.star ? miniStar.CGImage : glint.CGImage);
++        sprite.contentsScale = ExteriaScreenScale();
++        sprite.bounds = CGRectMake(0,0,spec.size,spec.size);
++        sprite.position = CGPointMake(spec.sx,spec.sy);
++        sprite.opacity = 0;
++        [_fieldLayer addSublayer:sprite];
++
++        CAKeyframeAnimation *flight = [CAKeyframeAnimation animationWithKeyPath:@"position"];
++        flight.values = @[[NSValue valueWithCGPoint:CGPointMake(spec.sx,spec.sy)],
++            [NSValue valueWithCGPoint:CGPointMake(spec.mx,spec.my)], [NSValue valueWithCGPoint:CGPointMake(spec.ex,spec.ey)]];
++        flight.keyTimes = @[@0,@.46,@1]; flight.duration = spec.life;
++        CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
++        fade.values = @[@0,@(spec.opacity*.8),@(spec.opacity),@(spec.opacity*.58),@0];
++        fade.keyTimes = @[@0,@.18,@.43,@.72,@1]; fade.duration = spec.life;
++        CAKeyframeAnimation *scale = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
++        scale.values = @[@.58,@1,@.86,@.5]; scale.keyTimes = @[@0,@.22,@.67,@1]; scale.duration = spec.life;
++        CAAnimationGroup *group = [CAAnimationGroup animation];
++        group.animations = @[flight,fade,scale]; group.duration = spec.life;
++        group.repeatCount = HUGE_VALF;
++        /* Prefill the effect with staggered lives, rather than wait for a
++           simultaneous empty frame or emit a sudden visual burst. */
++        group.beginTime = [sprite convertTime:CACurrentMediaTime() fromLayer:nil] - spec.phase * spec.life;
++        [sprite addAnimation:group forKey:@"giftParticleDrift"];
++    }
++}
++@end
++
++/* Same offer/card spacing; the modern appearance has the reference-sized
++   recipient portrait and a 28pt taller scrolling header. */
++static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 484.0; }
++
+ @interface LarpOffersView : UIView
++- (LarpRecipientParticleField *)particleField;
+ @end
+ @implementation LarpOffersView
++- (LarpRecipientParticleField *)particleField {
++    return (LarpRecipientParticleField *)[self viewWithTag:199];
++}
+ - (void)layoutSubviews {
+     [super layoutSubviews];
+     CGFloat w = self.bounds.size.width, col = floor((w-52)/3);
+-    for (NSInteger j=0;j<70;j++) {
+-        CGFloat distance = 48 + ((j*37)%101)*MAX(0,w/2-65)/101;
+-        [self viewWithTag:200+j].center = CGPointMake(w/2+(j%2 ? distance : -distance),10+(j*23)%65);
+-    }
+-    [self viewWithTag:91].frame = CGRectMake((w-72)/2, 6, 72, 72);
+-    [self viewWithTag:92].frame = CGRectMake(12, 82, w-24, 34);
+-    [self viewWithTag:93].frame = CGRectMake(20, 119, w-40, 49);
+-    [self viewWithTag:94].frame = CGRectMake(8, 389, w-16, 34);
+-    [self viewWithTag:95].frame = CGRectMake(0,430,w,44);
++    CGFloat avatarSide = ExteriaThemeIsApple() ? 100.0 : 72.0;
++    CGFloat shift = avatarSide - 72.0;
++    [self viewWithTag:91].frame = CGRectMake((w-avatarSide)/2, 6, avatarSide, avatarSide);
++    LarpRecipientParticleField *field = [self particleField];
++    field.frame = CGRectMake(0,0,w,MIN(174 + shift,self.bounds.size.height));
++    [field setAvatarFrame:[self viewWithTag:91].frame];
++    [self viewWithTag:92].frame = CGRectMake(12, 82 + shift, w-24, 34);
++    [self viewWithTag:93].frame = CGRectMake(20, 119 + shift, w-40, 49);
++    [self viewWithTag:94].frame = CGRectMake(8, 389 + shift, w-16, 34);
++    [self viewWithTag:95].frame = CGRectMake(0,430 + shift,w,44);
+     for (NSInteger i=0; i<3; i++) {
+         UIView *box = [self viewWithTag:i==2 ? 12 : 3*(i+1)];
+-        box.frame = CGRectMake(16+i*(col+10), 174, col, 197);
++        box.frame = CGRectMake(16+i*(col+10), 174 + shift, col, 197);
+         CGFloat side = MIN(78,MAX(0,col-8));
+         [box viewWithTag:101].frame = CGRectMake((col-side)/2,8,side,side);
+         [box viewWithTag:102].frame = CGRectMake(3,87,col-6,42);
+@@ -106,22 +230,35 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     BOOL _dirtyFilters;
+     NSUInteger _marketGeneration;
+     UIButton *_walletMenu;
+-    UIVisualEffectView *_attachmentBar;
++    UIView *_attachmentBar;
+     UIStackView *_attachmentItems;
++    UIView *_attachmentHeaderChrome;
++    UIView *_attachmentHeaderBlur;
++    CAGradientLayer *_attachmentHeaderTint;
++    CAGradientLayer *_attachmentHeaderFade;
++    UILabel *_attachmentBalanceCaption;
++    CGFloat _attachmentScrollDistance;
++    NSUInteger _baseBalanceGeneration;
+     long long _walletStars;
+     NSString *_walletGrams;
+     UIView *_offers;
++    BOOL _offersParticleScreenActive;
+ 
+     NSInteger _firstPrice;
+     BOOL _loading;
+     void (^_sentHandler)(void);
+ }
++- (void)updateOffersParticleVisibility;
++- (void)suspendOffersParticleVisibility;
+ - (void)updateMarketChips;
+ - (void)layoutMarketChips;
+ - (void)installPriceMenu:(UIButton *)chip;
+ - (void)applyMarketPriceChoice:(NSInteger)choice;
+ - (void)legacyMarketPriceTapped:(UIButton *)sender;
+ - (void)restartMarket;
++- (void)refreshAttachmentStars;
++- (void)updateAttachmentHeading;
++- (void)layoutAttachmentCatalogBody:(CGRect)body;
+ @end
+ 
+ @implementation ExteriaGiftCatalogController
+@@ -153,6 +290,9 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [_menuOwner clear]; [_menuOwner release];
+     [_offers release];
+     [_marketHeaderShade release];
++    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
++    [_attachmentHeaderChrome release];
++    [_attachmentBalanceCaption release];
+     [_chips release];
+     [_amount release];
+     [_heading release];
+@@ -172,13 +312,20 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+ }
+ 
+ - (void)buildBodyInView:(UIView *)root {
+-    root.backgroundColor = _collectionId ? ExteriaColorScreen() : ExteriaColorModalBackdrop();
++    BOOL attachment = [self usesAttachmentCatalogHeader];
++    root.backgroundColor = (_collectionId || attachment) ? ExteriaColorScreen() : ExteriaColorModalBackdrop();
+     _amount = [[UILabel alloc] init];
+     _amount.font = ExteriaFontSemibold(12);
+     _amount.adjustsFontSizeToFitWidth = YES;
+     _amount.textAlignment = NSTextAlignmentCenter;
+     _amount.textColor = ExteriaColorTitle();
+-    [root addSubview:ExteriaAppleSurfaceBehindLabel(_amount,19,NO)];
++    if (attachment) {
++        _amount.backgroundColor = [UIColor clearColor];
++        _amount.font = ExteriaFontSemibold(15);
++        _amount.textAlignment = NSTextAlignmentRight;
++        _amount.minimumScaleFactor = 0.66;
++        [root addSubview:_amount];    // ordinary text, not a separate wallet button or glass pill
++    } else [root addSubview:ExteriaAppleSurfaceBehindLabel(_amount,19,NO)];
+     _heading = [[UILabel alloc] init];
+     _heading.text = self.screenTitle;
+     _heading.font = ExteriaFontSemibold(17);
+@@ -194,6 +341,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [root addSubview:_countLabel];
+     _grid = [[ExteriaGiftGridView alloc] initWithMedia:self.media];
+     _grid.marketLayout = _collectionId != 0;
++    _grid.attachmentCatalogLayout = attachment;
+     _grid.delegate = self;
+     [root addSubview:_grid];
+     if (_collectionId && ExteriaThemeIsApple()) {
+@@ -212,6 +360,39 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         [root bringSubviewToFront:_countLabel];
+         [root bringSubviewToFront:_amount.superview];
+     }
++    if (attachment) {
++        _attachmentHeaderChrome = [[UIView alloc] init];
++        _attachmentHeaderChrome.backgroundColor = [UIColor clearColor];
++        _attachmentHeaderChrome.userInteractionEnabled = NO;
++        _attachmentHeaderBlur = ExteriaSystemBlur(ExteriaThemeIsDark());
++        if (_attachmentHeaderBlur) {
++            _attachmentHeaderBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++            _attachmentHeaderBlur.userInteractionEnabled = NO;
++            [_attachmentHeaderChrome addSubview:_attachmentHeaderBlur];
++            _attachmentHeaderFade = [CAGradientLayer layer];
++            _attachmentHeaderBlur.layer.mask = _attachmentHeaderFade;
++        }
++        _attachmentHeaderTint = [CAGradientLayer layer];
++        [_attachmentHeaderChrome.layer addSublayer:_attachmentHeaderTint];
++        [root addSubview:_attachmentHeaderChrome];
++        _attachmentBalanceCaption = [[UILabel alloc] init];
++        NSString *lang = ExteriaInterfaceLanguage();
++        _attachmentBalanceCaption.text = ([lang hasPrefix:@"uk"] || [lang hasPrefix:@"ru"]) ? @"Баланс" : @"Balance";
++        _attachmentBalanceCaption.font = ExteriaFontRegular(12);
++        _attachmentBalanceCaption.textColor = ExteriaColorSecondary();
++        _attachmentBalanceCaption.textAlignment = NSTextAlignmentRight;
++        _attachmentBalanceCaption.backgroundColor = [UIColor clearColor];
++        _attachmentBalanceCaption.isAccessibilityElement = NO;
++        [root addSubview:_attachmentBalanceCaption];
++        if ([lang hasPrefix:@"en"]) _heading.text = @"Send a Gift";
++        _heading.alpha = LarpPremiumEnabled(self.session) && !_dialog.saved ? 0 : 1;
++        _countLabel.hidden = YES;
++        [root bringSubviewToFront:_heading];
++        [root bringSubviewToFront:_amount];
++        [self refreshAttachmentStars];
++        if (@available(iOS 8.0,*))
++            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(attachmentTransparencyChanged:) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
++    }
+     _balance = [[UIImageView alloc] init];
+     _balance.contentMode = UIViewContentModeScaleAspectFit;
+     [root addSubview:_balance];
+@@ -240,15 +421,25 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     }
+     if (@available(iOS 15.0,*)) {
+         if (!self.switchAttachment) return;
+-        _attachmentBar = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]] autorelease];
+-        _attachmentBar.clipsToBounds = YES;
+-        _attachmentBar.layer.cornerRadius = 30;
+-        _attachmentBar.layer.borderWidth = 0.5;
+-        _attachmentBar.layer.borderColor = UIColor.separatorColor.CGColor;
++        UIView *itemsHost;
++        if (attachment) {
++            _attachmentBar = [[[UIView alloc] init] autorelease];
++            ExteriaAppleChromeSurface(_attachmentBar,LARP_ATTACHMENT_BAR_RADIUS);
++            _attachmentBar.clipsToBounds = YES;
++            itemsHost = _attachmentBar;
++        } else {
++            UIVisualEffectView *material = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]] autorelease];
++            _attachmentBar = material;
++            _attachmentBar.clipsToBounds = YES;
++            _attachmentBar.layer.cornerRadius = 30;
++            _attachmentBar.layer.borderWidth = 0.5;
++            _attachmentBar.layer.borderColor = UIColor.separatorColor.CGColor;
++            itemsHost = material.contentView;
++        }
+         [root addSubview:_attachmentBar];
+         _attachmentItems = [[[UIStackView alloc] init] autorelease];
+         _attachmentItems.distribution = UIStackViewDistributionFillEqually;
+-        [_attachmentBar.contentView addSubview:_attachmentItems];
++        [itemsHost addSubview:_attachmentItems];
+         NSArray *icons = @[@"photo.fill.on.rectangle.fill",@"gift.fill",@"doc.fill",@"diamond.fill",@"mappin.circle.fill"];
+         NSArray *labels = @[ExteriaLarpText(@"Gallery",@"Галерея"),ExteriaLarpText(@"Gift",@"Подарунок"),ExteriaLarpText(@"File",@"Файл"),ExteriaLarpText(@"Money",@"Гроші"),ExteriaLarpText(@"Location",@"Місце")];
+         for (NSInteger i=0;i<5;i++) {
+@@ -262,7 +453,8 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+             cfg.attributedTitle = [[[NSAttributedString alloc] initWithString:labels[i] attributes:@{NSFontAttributeName:ExteriaFontRegular(10)}] autorelease];
+             cfg.baseForegroundColor = i==1 ? ExteriaColorAccent() : ExteriaColorTitle();
+             if (i==1) {
+-                cfg.background.backgroundColor = UIColor.tertiarySystemFillColor;
++                cfg.background.backgroundColor = attachment && ExteriaThemeIsDark() ?
++                    [UIColor colorWithWhite:0 alpha:0.56] : UIColor.tertiarySystemFillColor;
+                 cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+                 button.accessibilityTraits |= UIAccessibilityTraitSelected;
+             }
+@@ -280,7 +472,116 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+ 
+ - (BOOL)usesCatalogHeader { return YES; }
+ 
++- (BOOL)usesAttachmentCatalogHeader {
++    return ExteriaThemeIsApple() && !_collectionId && self.switchAttachment != nil;
++}
++
++- (void)attachmentTransparencyChanged:(NSNotification *)note {
++    (void)note;
++    if ([self usesAttachmentCatalogHeader]) [self.view setNeedsLayout];
++}
++
++- (void)refreshAttachmentStars {
++    if (![self usesAttachmentCatalogHeader]) return;
++    NSNumberFormatter *formatter = [[[NSNumberFormatter alloc] init] autorelease];
++    formatter.locale = ExteriaFormattingLocale();
++    formatter.numberStyle = NSNumberFormatterDecimalStyle;
++    NSString *number = _walletStars < 0 ? @"—" : ([formatter stringFromNumber:@(_walletStars)] ?: [NSString stringWithFormat:@"%lld",_walletStars]);
++    NSMutableAttributedString *value = [[[NSMutableAttributedString alloc] initWithAttributedString:LarpCurrency(number,NO)] autorelease];
++    [value addAttributes:@{NSFontAttributeName:ExteriaFontSemibold(15),NSForegroundColorAttributeName:ExteriaColorTitle()}
++                 range:NSMakeRange(0,value.length)];
++    _amount.attributedText = value;
++    _amount.textAlignment = NSTextAlignmentRight;
++    _amount.accessibilityLabel = _walletStars < 0 ? [NSString stringWithFormat:@"%@ —",_attachmentBalanceCaption.text] :
++        [NSString stringWithFormat:@"%@, %@",_attachmentBalanceCaption.text,ExteriaStarsText(_walletStars)];
++    _amount.isAccessibilityElement = YES;
++    _amount.hidden = NO;
++}
++
++- (void)updateAttachmentHeading {
++    if (![self usesAttachmentCatalogHeader]) return;
++    BOOL offers = _offers ? _grid.headerView == _offers : (LarpPremiumEnabled(self.session) && !_dialog.saved && !_filters);
++    UIView *giftHeading = [_offers viewWithTag:94];
++    CGFloat giftY = giftHeading && giftHeading.frame.size.height > 0 ? CGRectGetMinY(giftHeading.frame) : (ExteriaThemeIsApple() ? 417 : 389);
++    CGFloat progress = larp_attachment_title_progress(_attachmentScrollDistance,giftY,offers);
++    _heading.hidden = NO;
++    _heading.alpha = progress;
++    _heading.accessibilityElementsHidden = progress < 0.05;
++    _countLabel.hidden = YES;
++}
++
++- (void)layoutAttachmentCatalogBody:(CGRect)body {
++    CGFloat w = body.size.width, bottom = CGRectGetMaxY(body);
++    CGFloat safeTop = MAX(0,body.origin.y-LARP_ATTACHMENT_HEADER_ROW);
++    CGFloat y = body.origin.y-50;
++    BOOL filtersAboveGrid = _filters && _filters.superview != _offers;
++    CGFloat inset = larp_attachment_grid_inset(filtersAboveGrid);
++    CGFloat first = safeTop+inset;
++    CGFloat right = CGRectGetMaxX(body)-LARP_ATTACHMENT_BALANCE_EDGE;
++    CGFloat desired = MAX(ceil([_attachmentBalanceCaption sizeThatFits:CGSizeMake(w,32)].width),
++                          ceil([_amount sizeThatFits:CGSizeMake(w,32)].width));
++    CGFloat balanceW = larp_attachment_balance_width(w,desired);
++    CGFloat titleSide = MAX(66,balanceW+LARP_ATTACHMENT_BALANCE_EDGE+8);
++    _heading.frame = CGRectMake(body.origin.x+titleSide,y+8,MAX(0,w-titleSide*2),28);
++    _attachmentBalanceCaption.frame = CGRectMake(right-balanceW,y+2,balanceW,15);
++    _amount.frame = CGRectMake(right-balanceW,y+16,balanceW,24);
++    _walletMenu.hidden = YES;
++    _balance.hidden = YES;
++    if (filtersAboveGrid) {
++        _filters.frame = CGRectMake(body.origin.x,body.origin.y,w,LARP_ATTACHMENT_FILTER_ROW);
++    }
++    if (_offers) _offers.frame = CGRectMake(0,0,w,LarpOffersHeight());
++    // The table scrolls underneath the fixed X, balance and heading, and the
++    // real material footer. Insets keep the first and last rows reachable.
++    [_grid setFrame:CGRectMake(body.origin.x,safeTop,w,MAX(0,bottom-safeTop)) topInset:inset];
++    CGFloat chromeHeight = MAX(1,first-safeTop+6);
++    _attachmentHeaderChrome.frame = CGRectMake(body.origin.x,safeTop,w,chromeHeight);
++    _attachmentHeaderBlur.frame = _attachmentHeaderChrome.bounds;
++    BOOL opaque = ExteriaThemeAppleOpaque() || UIAccessibilityIsReduceTransparencyEnabled();
++    _attachmentHeaderBlur.hidden = opaque;
++    CGFloat tone = ExteriaThemeIsDark() ? 0 : 1;
++    CGFloat fadeStart = MAX(0,(chromeHeight-22)/chromeHeight), fadeMid = MAX(fadeStart,(chromeHeight-9)/chromeHeight);
++    NSArray *stops = @[@0,@(fadeStart),@(fadeMid),@1];
++    [CATransaction begin]; [CATransaction setDisableActions:YES];
++    _attachmentHeaderFade.frame = _attachmentHeaderChrome.bounds;
++    _attachmentHeaderFade.colors = @[(id)[UIColor whiteColor].CGColor,(id)[UIColor whiteColor].CGColor,
++        (id)[UIColor colorWithWhite:1 alpha:0.52].CGColor,(id)[UIColor clearColor].CGColor];
++    _attachmentHeaderFade.locations = stops;
++    _attachmentHeaderTint.frame = _attachmentHeaderChrome.bounds;
++    if (opaque) {
++        _attachmentHeaderTint.colors = @[(id)[UIColor colorWithWhite:tone alpha:1].CGColor,(id)[UIColor colorWithWhite:tone alpha:1].CGColor];
++        _attachmentHeaderTint.locations = @[@0,@1];
++    } else {
++        CGFloat base = _attachmentHeaderBlur ? 0.76 : 0.94;
++        _attachmentHeaderTint.colors = @[(id)[UIColor colorWithWhite:tone alpha:base].CGColor,
++            (id)[UIColor colorWithWhite:tone alpha:base*0.88].CGColor,
++            (id)[UIColor colorWithWhite:tone alpha:0.30].CGColor,(id)[UIColor colorWithWhite:tone alpha:0].CGColor];
++        _attachmentHeaderTint.locations = stops;
++    }
++    [CATransaction commit];
++    CGFloat barPadding = larp_attachment_bottom_padding(ExteriaLayoutInsets(self).bottom);
++    if (_attachmentBar) {
++        _attachmentBar.frame = CGRectMake(body.origin.x+LARP_ATTACHMENT_BAR_EDGE,
++            bottom-barPadding-LARP_ATTACHMENT_BAR_HEIGHT,MAX(0,w-2*LARP_ATTACHMENT_BAR_EDGE),LARP_ATTACHMENT_BAR_HEIGHT);
++        _attachmentItems.frame = CGRectInset(_attachmentBar.bounds,3,3);
++        ExteriaAppleChromeSurface(_attachmentBar,LARP_ATTACHMENT_BAR_RADIUS);
++        _grid.bottomInset = barPadding+LARP_ATTACHMENT_BAR_HEIGHT+12;
++    } else _grid.bottomInset = 0;
++    CGRect content = CGRectMake(body.origin.x,first,w,MAX(0,bottom-first-(_attachmentBar ? barPadding+LARP_ATTACHMENT_BAR_HEIGHT : 0)));
++    _spinner.center = CGPointMake(CGRectGetMidX(content),CGRectGetMidY(content));
++    _status.frame = CGRectMake(content.origin.x+24,CGRectGetMidY(content)-40,MAX(0,w-48),60);
++    _retry.frame = CGRectMake(CGRectGetMidX(content)-70,CGRectGetMidY(content)+24,140,40);
++    [self.view bringSubviewToFront:_heading];
++    [self.view bringSubviewToFront:_attachmentBalanceCaption];
++    [self.view bringSubviewToFront:_amount];
++    if (filtersAboveGrid) [self.view bringSubviewToFront:_filters];
++    if (_attachmentBar) [self.view bringSubviewToFront:_attachmentBar];
++    [self updateAttachmentHeading];
++    [self updateOffersParticleVisibility];
++}
++
+ - (void)layoutBody:(CGRect)body {
++    if ([self usesAttachmentCatalogHeader]) { [self layoutAttachmentCatalogBody:body]; return; }
+     CGFloat w = body.size.width;
+     CGFloat bw = _collectionId ? MIN(100,MAX(68,ceil([_amount sizeThatFits:CGSizeMake(w*0.24,44)].width)+14)) : MIN(112, floor(w*0.30));
+     CGFloat y = body.origin.y - 50;
+@@ -338,7 +639,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     _retry.frame = CGRectMake(CGRectGetMidX(body) - 70, CGRectGetMidY(body) + 24, 140, 40);
+     _balance.frame = CGRectInset(_amount.superview.frame,5,6);
+     _walletMenu.frame = _amount.superview.frame;
+-    if (_offers) _offers.frame = CGRectMake(0,0,w,484);
++    if (_offers) _offers.frame = CGRectMake(0,0,w,LarpOffersHeight());
+     if (_offers && _grid.headerView == _offers) {
+         _countLabel.hidden = YES;
+         _heading.hidden = YES;
+@@ -346,6 +647,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         [self.view bringSubviewToFront:_amount.superview];
+         [self.view bringSubviewToFront:_balance];
+     } else _heading.hidden = _countLabel.hidden = NO;
++    [self updateOffersParticleVisibility];
+ }
+ 
+ - (void)viewDidLoad {
+@@ -367,6 +669,43 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [self loadBalance];
+ }
+ 
++- (void)viewWillDisappear:(BOOL)animated {
++    [self suspendOffersParticleVisibility];
++    [super viewWillDisappear:animated];
++}
++
++- (void)giftGrid:(ExteriaGiftGridView *)grid didScrollToOffset:(CGFloat)offset {
++    if (grid == _grid && [self usesAttachmentCatalogHeader]) {
++        _attachmentScrollDistance = MAX(0,offset+grid.topInset);
++        [self updateAttachmentHeading];
++    }
++    [self updateOffersParticleVisibility];
++}
++
++- (void)viewDidAppear:(BOOL)animated {
++    [super viewDidAppear:animated];
++    _offersParticleScreenActive = YES;
++    [self updateOffersParticleVisibility];
++}
++
++- (void)updateOffersParticleVisibility {
++    BOOL active = _offersParticleScreenActive && self.view.window != nil && self.navigationController.topViewController == self;
++    [_grid setGiftParticlePresentationActive:active];
++    LarpRecipientParticleField *field = [(LarpOffersView *)_offers particleField];
++    BOOL visible = NO;
++    if (active && field.window && _grid.headerView == _offers) {
++        CGRect rect = [field convertRect:field.bounds toView:_grid];
++        CGRect intersection = CGRectIntersection(rect,_grid.bounds);
++        visible = !CGRectIsNull(intersection) && intersection.size.height > 8 && intersection.size.width > 8;
++    }
++    [field setFieldVisible:visible];
++}
++- (void)suspendOffersParticleVisibility {
++    _offersParticleScreenActive = NO;
++    [[(LarpOffersView *)_offers particleField] setFieldVisible:NO];
++    [_grid setGiftParticlePresentationActive:NO];
++}
++
+ - (void)goBack {
+     if ((_standaloneMarket || self.showsCloseButton) && self.navigationController.viewControllers.firstObject == self)
+         [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+@@ -441,40 +780,16 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+ 
+ - (void)loadBalance {
+     if (!_collectionId && LarpPremiumEnabled(self.session) && !_dialog.saved && !_offers) {
+-        _offers = [[LarpOffersView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,484)];
+-        UIImageView *avatar = [[[UIImageView alloc] init] autorelease];
++        _offers = [[LarpOffersView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,LarpOffersHeight())];
++        ExteriaAvatarView *avatar = [[[ExteriaAvatarView alloc] init] autorelease];
+         avatar.tag = 91;
+-        avatar.layer.cornerRadius = 36;
+-        avatar.clipsToBounds = YES;
+-        avatar.contentMode = UIViewContentModeScaleAspectFill;
+-        avatar.backgroundColor = ExteriaColorModalCard();
+-        avatar.image = LarpPremiumBox(6);
+-        if (_dialog.photo) [self.avatars loadImageForPhoto:_dialog.photo completion:^(UIImage *photo) {
+-            if (photo) avatar.image = photo;
+-        }];
+-        for (NSInteger j=0;j<70;j++) {
+-            UILabel *spark = [[[UILabel alloc] initWithFrame:CGRectMake(0,0,14,16)] autorelease];
+-            spark.tag = 200+j;
+-            spark.text = @"✦";
+-            spark.font = ExteriaFontRegular(7+(j*7)%10);
+-            spark.textColor = [UIColor orangeColor];
+-            spark.isAccessibilityElement = NO;
+-            [_offers addSubview:spark];
+-            if (!UIAccessibilityIsReduceMotionEnabled()) {
+-                CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+-                pulse.fromValue = @0.18;
+-                pulse.toValue = @0.94;
+-                pulse.autoreverses = YES;
+-                pulse.duration = 0.7+(j%7)*0.13;
+-                pulse.repeatCount = HUGE_VALF;
+-                [spark.layer addAnimation:pulse forKey:@"glint"];
+-                CABasicAnimation *drift = [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+-                drift.fromValue = @(j%2 ? -26 : 26); drift.toValue = @0;
+-                drift.duration = 1.8+0.1*(j%10); drift.repeatCount = HUGE_VALF;
+-                drift.timeOffset = j*0.17;
+-                [spark.layer addAnimation:drift forKey:@"flow"];
+-            }
+-        }
++        avatar.circular = YES;
++        avatar.seed = (NSUInteger)_dialog.peerId;
++        avatar.initials = _dialog.initials;
++        [avatar setPhoto:_dialog.photo cache:self.avatars];
++        LarpRecipientParticleField *field = [[[LarpRecipientParticleField alloc] initWithFrame:CGRectZero] autorelease];
++        field.tag = 199;
++        [_offers addSubview:field];
+         [_offers addSubview:avatar];
+         for (NSInteger i=0; i<2; i++) {
+             UILabel *label = [[[UILabel alloc] init] autorelease];
+@@ -601,22 +916,28 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         }];
+         return;
+     }
++    // The base catalog balance is the authenticated Stars balance, even
++    // when private preview modes are enabled. Unknown/error is not a zero quote.
+     _walletMenu.hidden = YES;
+-    _amount.hidden = !ExteriaFakeGiftsEnabled(self.session);
+-    _amount.superview.hidden = _amount.hidden;
+-    _balance.hidden = !_amount.hidden;
+-    if (!_amount.hidden) {
+-        _amount.attributedText = LarpCurrency([ExteriaFakeGramBalance(self.session) stringByAppendingString:@" GRAM"],YES);
+-        return;
+-    }
++    BOOL attachment = [self usesAttachmentCatalogHeader];
++    _walletStars = -1;
++    NSUInteger generation = ++_baseBalanceGeneration;
++    _amount.hidden = !attachment;
++    if (!attachment) _amount.superview.hidden = YES;
++    _balance.hidden = attachment;
++    _balance.image = nil;
++    if (attachment) [self refreshAttachmentStars];
+     [self retain];
+     [self.session loadStarsBalance:^(long long stars, NSString *errorName) {
+         [self autorelease];
+-        if (errorName) {
+-            NSLog(@"exteria: star balance not loaded: %@", errorName);
++        if (generation != _baseBalanceGeneration) return;
++        if (errorName || stars < 0) {
++            NSLog(@"exteria: star balance not loaded: %@",errorName);
+             return;
+         }
+-        _balance.image = ExteriaStarsImage(NSLocalizedString(@"gifts.balance", nil), stars, ExteriaThemeIsApple() ? ExteriaFontSemibold(15) : ExteriaFontRegular(14), ExteriaColorSecondary());
++        _walletStars = stars;
++        if ([self usesAttachmentCatalogHeader]) [self refreshAttachmentStars];
++        else _balance.image = ExteriaStarsImage(NSLocalizedString(@"gifts.balance", nil), stars, ExteriaThemeIsApple() ? ExteriaFontSemibold(15) : ExteriaFontRegular(14), ExteriaColorSecondary());
+         [self.view setNeedsLayout];
+     }];
+ }
+diff --git a/app/features/gifts/exteria_gift_grid_view.h b/app/features/gifts/exteria_gift_grid_view.h
+index 87a003a1d4db8962cff460216f03932725058a8e..86b2974c567bc7567672398ef847516aeb4df946 100644
+--- a/app/features/gifts/exteria_gift_grid_view.h
++++ b/app/features/gifts/exteria_gift_grid_view.h
+@@ -110,6 +110,8 @@
+ @property (nonatomic, retain) ExteriaAvatarCache *avatars;
+ /* ExteriaGiftTileInfo items; the list keeps its place when more rows are added at the end */
+ - (void)scrollToTop;
++/* Suspend decorative price particles while a catalog is covered or leaving. */
++- (void)setGiftParticlePresentationActive:(BOOL)active;
+ - (void)setTiles:(NSArray *)tiles;
+ - (void)extendTiles:(NSArray *)tiles previousCount:(NSUInteger)count;
+ /* room below the last row, for what floats over the list */
+@@ -120,5 +122,8 @@
+ @property (nonatomic, assign) CGFloat maximumContentWidth;
+ /* Only the genuine collection marketplace uses the reference-based grid. */
+ @property (nonatomic, assign) BOOL marketLayout;
++/* Same measured three-column layout for the attachment catalog alone;
++   not a listing flag and does not change any gift identity or price. */
++@property (nonatomic, assign) BOOL attachmentCatalogLayout;
+ 
+ @end
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index 6cfad92da34c451eb72bf480a2dd97319e49470a..f0ec88f902bbb10fc4971e9b979c9ae756483ee5 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -2,6 +2,7 @@
+ #import "exteria_visual_gram.h"
+ #include "exteria_gift_grid.h"
+ #include "exteria_larp_market_geometry.h"
++#include "exteria_larp_gift_particles.h"
+ 
+ #import <QuartzCore/QuartzCore.h>
+ 
+@@ -89,6 +90,86 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     return fileKey.length && pixels >= 8 ? @[fileKey, @((NSUInteger)ceil(pixels))] : nil;
+ }
+ 
++/* Nine fine glints in only two compositor layers per visible badge.
++   These stay around the price's edges, not on a second currency/number. */
++@interface LarpGiftPriceGlints : UIView {
++    CAShapeLayer *_bright, *_warm;
++}
++@end
++
++@implementation LarpGiftPriceGlints
++- (id)initWithFrame:(CGRect)frame {
++    if (!(self=[super initWithFrame:frame])) return nil;
++    self.userInteractionEnabled=NO;
++    self.isAccessibilityElement=NO;
++    self.backgroundColor=[UIColor clearColor];
++    self.clipsToBounds=YES;
++    _bright=[[CAShapeLayer alloc] init]; _warm=[[CAShapeLayer alloc] init];
++    _bright.fillColor=[UIColor colorWithRed:1 green:.82 blue:.36 alpha:1].CGColor;
++    _warm.fillColor=[UIColor colorWithRed:1 green:.63 blue:.15 alpha:1].CGColor;
++    [self.layer addSublayer:_bright]; [self.layer addSublayer:_warm];
++    NSNotificationCenter *center=[NSNotificationCenter defaultCenter];
++    [center addObserver:self selector:@selector(motionChanged:) name:ExteriaLiteModeDidChangeNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationWillResignActiveNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationDidEnterBackgroundNotification object:nil];
++    [center addObserver:self selector:@selector(motionChanged:) name:UIApplicationDidBecomeActiveNotification object:nil];
++    NSString *reduce=ExteriaReduceMotionChangedNotification();
++    if (reduce) [center addObserver:self selector:@selector(motionChanged:) name:reduce object:nil];
++    if (@available(iOS 9.0,*)) [center addObserver:self selector:@selector(motionChanged:)
++        name:NSProcessInfoPowerStateDidChangeNotification object:nil];
++    return self;
++}
++- (void)dealloc {
++    [[NSNotificationCenter defaultCenter] removeObserver:self];
++    [self stopMotion];
++    [_bright release]; [_warm release];
++    [super dealloc];
++}
++- (void)layoutSubviews {
++    [super layoutSubviews];
++    [CATransaction begin]; [CATransaction setDisableActions:YES];
++    _bright.frame=_warm.frame=self.bounds;
++    CGMutablePathRef bright=CGPathCreateMutable(), warm=CGPathCreateMutable();
++    CGSize size=self.bounds.size;
++    if (size.width>0 && size.height>0) for (unsigned i=0;i<LARP_GIFT_BADGE_GLINT_COUNT;i++) {
++        larp_gift_glint g = larp_gift_badge_glint(i,size.width,size.height);
++        ExteriaAddGoldGlintPath(i%2 ? warm : bright,CGPointMake(g.x,g.y),g.rx,g.ry);
++    }
++    _bright.path=bright; _warm.path=warm;
++    CGPathRelease(bright); CGPathRelease(warm);
++    [CATransaction commit];
++}
++- (void)stopMotion {
++    [_bright removeAllAnimations]; [_warm removeAllAnimations];
++    self.hidden=YES;
++}
++- (void)motionChanged:(NSNotification *)notification {
++    if ([notification.name isEqualToString:UIApplicationWillResignActiveNotification] ||
++        [notification.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) { [self stopMotion]; return; }
++    [self refreshMotion];
++}
++- (void)didMoveToWindow {
++    [super didMoveToWindow];
++    [self refreshMotion];
++}
++- (void)refreshMotion {
++    if (!self.window || !ExteriaGiftDecorativeMotionAllowed()) { [self stopMotion]; return; }
++    self.hidden=NO;
++    if ([_bright animationForKey:@"giftGlintPulse"]) return;
++    NSArray *layers=@[_bright,_warm];
++    for (NSUInteger i=0;i<layers.count;i++) {
++        CAShapeLayer *part=layers[i];
++        part.opacity=i ? .52 : .75;
++        CABasicAnimation *pulse=[CABasicAnimation animationWithKeyPath:@"opacity"];
++        pulse.fromValue=i ? @.13 : @.27; pulse.toValue=i ? @.76 : @.92;
++        pulse.duration=i ? 1.68 : 1.26; pulse.autoreverses=YES; pulse.repeatCount=HUGE_VALF;
++        pulse.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
++        pulse.beginTime=[part convertTime:CACurrentMediaTime() fromLayer:nil] - .83*i;
++        [part addAnimation:pulse forKey:@"giftGlintPulse"];
++    }
++}
++@end
++
+ /* one gift: a card, its picture, a line of text under it and a smaller one above; a profile card has the picture large and
+    its marks in the corners instead */
+ @interface ExteriaGiftTile : UIView {
+@@ -115,12 +196,15 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     NSUInteger _token;
+     BOOL _onScreen;
+     BOOL _sparkling;
++    BOOL _priceParticlesAllowed;
++    LarpGiftPriceGlints *_priceGlints;
+     BOOL _posterReady;
+     BOOL _playedPoster;
+     ExteriaMedia *_pendingSticker;
+     ExteriaMediaCache *_pendingCache;
+ }
+ - (void)setTileVisible:(BOOL)visible;
++- (void)setPriceParticlesAllowed:(BOOL)allowed;
+ - (void)playPosterIfReady;
+ - (void)installPosterData:(NSData *)data key:(NSString *)key cacheKey:(NSArray *)cacheKey token:(NSUInteger)token;
+ - (void)configureWithInfo:(ExteriaGiftTileInfo *)info media:(ExteriaMediaCache *)media avatars:(ExteriaAvatarCache *)avatars;
+@@ -158,6 +242,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     _title.font = ExteriaFontSemibold(13);
+     _title.adjustsFontSizeToFitWidth = YES;
+     [self addSubview:_title];
++    _priceParticlesAllowed = YES;
+     _price = [[UIImageView alloc] init];
+     _price.contentMode = UIViewContentModeCenter;
+     [self addSubview:_price];
+@@ -198,6 +283,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     [_pendingCache release];
+     [_poster release];
+     [_title release];
++    [_priceGlints removeFromSuperview]; [_priceGlints release];
+     [_price release];
+     [_caption release];
+     [_badge release];
+@@ -316,9 +402,9 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     _onScreen = NO;
+     [_pendingSticker release]; _pendingSticker = nil;
+     [_pendingCache release]; _pendingCache = nil;
+-    _sparkling = plain && !_card && !_story && !info.unique && !info.ribbon.length && info.starsAmount > 0;
+-    for (UIView *v in _price.subviews) if (v.tag == 902) [v removeFromSuperview];
+-    if (_sparkling) _title.textColor = [UIColor colorWithRed:1 green:0.77 blue:0.18 alpha:1];
++    _sparkling = plain && !_card && !_story && !info.unique && !info.ribbon.length && info.starsAmount > 0 && info.gramAmount <= 0;
++    [self discardPriceGlints];
++    if (_sparkling) _title.textColor = [UIColor colorWithRed:1 green:0.78 blue:0.26 alpha:1];
+     _price.image = info.starsAmount > 0 ? ExteriaStarsImage(nil, info.starsAmount, _title.font, _title.textColor) : nil;
+     if (info.gramAmount > 0) {
+         NSString *value = [NSDecimalNumber decimalNumberWithMantissa:info.gramAmount exponent:-9 isNegative:NO].stringValue;
+@@ -439,38 +525,39 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     if (!_veil.hidden) _veilEye.image = ExteriaSymbolImage(ExteriaSymbolEyeSlash, 22, [UIColor whiteColor]);
+ }
+ 
++- (void)discardPriceGlints {
++    [_priceGlints removeFromSuperview]; [_priceGlints release]; _priceGlints=nil;
++}
++- (void)syncPriceGlints {
++    if (!_sparkling || !_onScreen || !_priceParticlesAllowed || !ExteriaThemeIsApple() || !_price.image) {
++        [self discardPriceGlints]; return;
++    }
++    if (_priceGlints) return;
++    _priceGlints=[[LarpGiftPriceGlints alloc] initWithFrame:_price.bounds];
++    _priceGlints.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    [_price addSubview:_priceGlints];
++}
++- (void)setPriceParticlesAllowed:(BOOL)allowed {
++    if (_priceParticlesAllowed == allowed) return;
++    _priceParticlesAllowed = allowed;
++    [self syncPriceGlints];
++}
++
+ - (void)setTileVisible:(BOOL)visible {
+     if (_onScreen == visible) return;
+     _onScreen = visible;
+     if (!visible) {
+         [_poster setPlaying:NO];
+-        for (UIView *v in _price.subviews) if (v.tag == 902) [v removeFromSuperview];
++        [self discardPriceGlints];
+         return;
+     }
+-    BOOL motion = !ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT);
+     if (_pendingSticker) {
+         [self loadPosterOf:_pendingSticker media:_pendingCache token:_token];
+         [_pendingSticker release]; _pendingSticker = nil;
+         [_pendingCache release]; _pendingCache = nil;
+     }
+     [self playPosterIfReady];
+-    if (_sparkling && motion) {
+-        for (int i=0;i<9;i++) {
+-            CGFloat x = (0.05+0.11*i)*_price.bounds.size.width;
+-            UILabel *star = [[[UILabel alloc] initWithFrame:CGRectMake(x-4,i%2 ? 0 : 18,9,9)] autorelease];
+-            star.tag = 902;
+-            star.text = @"✦";
+-            star.font = ExteriaFontRegular(6+i%4);
+-            star.textColor = [UIColor orangeColor];
+-            star.isAccessibilityElement = NO;
+-            [_price addSubview:star];
+-            CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+-            pulse.fromValue = @0.05; pulse.toValue = @0.95;
+-            pulse.autoreverses = YES; pulse.repeatCount = HUGE_VALF;
+-            pulse.duration = 0.35+0.08*i;
+-            [star.layer addAnimation:pulse forKey:@"spark"];
+-        }
+-    }
++    [self syncPriceGlints];
+ }
+ 
+ - (void)playPosterIfReady {
+@@ -555,8 +642,10 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     UIView *_headerView;
+     CGFloat _bottomInset;
+     CGFloat _topInset;
++    BOOL _giftParticlePresentationActive;
+     CGFloat _maximumContentWidth;
+     BOOL _marketLayout;
++    BOOL _attachmentCatalogLayout;
+ }
+ @end
+ 
+@@ -568,7 +657,13 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+ @synthesize bottomInset = _bottomInset;
+ @synthesize topInset = _topInset;
+ @synthesize marketLayout = _marketLayout;
+-- (CGFloat)tileGap { return _marketLayout && ExteriaThemeIsApple() ? LARP_MARKET_GRID_GAP : TILE_GAP; }
++@synthesize attachmentCatalogLayout = _attachmentCatalogLayout;
++- (CGFloat)tileGap { return (_marketLayout || _attachmentCatalogLayout) && ExteriaThemeIsApple() ? LARP_MARKET_GRID_GAP : TILE_GAP; }
++- (void)setAttachmentCatalogLayout:(BOOL)attachmentCatalogLayout {
++    if (_attachmentCatalogLayout == attachmentCatalogLayout) return;
++    _attachmentCatalogLayout = attachmentCatalogLayout;
++    [self setNeedsLayout];
++}
+ - (void)setMarketLayout:(BOOL)marketLayout {
+     if (_marketLayout == marketLayout) return;
+     _marketLayout = marketLayout;
+@@ -586,6 +681,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     self = [super initWithFrame:CGRectZero];
+     if (!self) return nil;
+     _media = [media retain];
++    _giftParticlePresentationActive = YES;
+     _table = [[UITableView alloc] init];
+     ExteriaScrollViewOwnsInsets(_table);
+     _table.backgroundColor = [UIColor clearColor];
+@@ -679,8 +775,16 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     [self applyBottomInset];
+ }
+ 
++- (void)setGiftParticlePresentationActive:(BOOL)active {
++    if (_giftParticlePresentationActive == active) return;
++    _giftParticlePresentationActive = active;
++    for (ExteriaGiftRow *row in _table.visibleCells)
++        for (ExteriaGiftTile *tile in row.tiles) [tile setPriceParticlesAllowed:active];
++}
++
+ - (void)updateVisibility:(ExteriaGiftRow *)row {
+     for (ExteriaGiftTile *tile in row.tiles) {
++        [tile setPriceParticlesAllowed:_giftParticlePresentationActive];
+         CGRect rect = [tile convertRect:tile.bounds toView:_table];
+         CGRect intersection = CGRectIntersection(rect,_table.bounds);
+         [tile setTileVisible:self.window && !tile.hidden && !CGRectIsNull(intersection) && intersection.size.height > 0 && rect.size.height > 0];
+@@ -763,6 +867,8 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     double side, left;
+     if (_marketLayout && ExteriaThemeIsApple())
+         larp_market_grid(width,_maximumContentWidth,&count,&side,&left);
++    else if (_attachmentCatalogLayout && ExteriaThemeIsApple())
++        larp_market_grid(width,_maximumContentWidth,&count,&side,&left);
+     else exteria_gift_grid_layout(width, _maximumContentWidth, &count, &side, &left);
+     NSInteger columns = count;
+     CGFloat tileWidth = (CGFloat)side;
+@@ -779,6 +885,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     if (_tiles.count && ((ExteriaGiftTileInfo *)[_tiles objectAtIndex:0]).story) return floor(_tileWidth * 1.25);
+     if (_tiles.count && ((ExteriaGiftTileInfo *)[_tiles objectAtIndex:0]).card) return _tileWidth;
+     if (_marketLayout && ExteriaThemeIsApple()) return larp_market_tile_height(_tileWidth);
++    if (_attachmentCatalogLayout && ExteriaThemeIsApple()) return larp_market_tile_height(_tileWidth);
+     return ExteriaThemeIsApple() ? floor(_tileWidth * 1.37) : PICTURE + 44;
+ }
+ 
+diff --git a/app/features/gifts/exteria_gift_screen.h b/app/features/gifts/exteria_gift_screen.h
+index 70daad4028d4ef819a1973a5e6e443f70744dbe4..fe453e3868e42a01cc11f11559141be34bd4f55a 100644
+--- a/app/features/gifts/exteria_gift_screen.h
++++ b/app/features/gifts/exteria_gift_screen.h
+@@ -56,6 +56,8 @@ void ExteriaGiftAlert(NSString *title, NSString *message);
+ - (CGPoint)actionSymbolAnchor;
+ /* the area below the bar, in the bounds of the view */
+ - (CGRect)bodyFrame;
++/* Only the actual Apple attachment gift sheet needs extra top breathing room. */
++- (BOOL)usesAttachmentCatalogHeader;
+ /* for subclasses: build the body into root once, and lay it out in body each time the view is laid out */
+ - (void)buildBodyInView:(UIView *)root;
+ - (void)layoutBody:(CGRect)body;
+diff --git a/app/features/gifts/exteria_gift_screen.m b/app/features/gifts/exteria_gift_screen.m
+index fbfd6e72ec38275135819c2b5f6eb7b0eec7193f..607b483a8a26f16149f5e5dc537ff0ac51e017a0 100644
+--- a/app/features/gifts/exteria_gift_screen.m
++++ b/app/features/gifts/exteria_gift_screen.m
+@@ -1,6 +1,7 @@
+ #import "exteria_emoji_label.h"
+ #import "exteria_alert_view.h"
+ #import "exteria_gift_screen.h"
++#include "exteria_larp_attachment_geometry.h"
+ 
+ #import <QuartzCore/QuartzCore.h>
+ 
+@@ -407,12 +408,14 @@ void ExteriaGiftAlert(NSString *title, NSString *message) {
+     CGSize size = self.view.bounds.size;
+     UIEdgeInsets insets = ExteriaLayoutInsets(self);
+     CGFloat top = insets.top + (ExteriaThemeIsApple() ? 52 : (ExteriaThemeIsClassic() ? 0 : BAR_HEIGHT));
++    if (ExteriaThemeIsApple() && [self usesAttachmentCatalogHeader]) top += LARP_ATTACHMENT_HEADER_EXTRA;
+     /* the body stands in one column; a layoutBody: places what is not inside its own scroll view or grid from the body's origin, not from zero */
+     CGRect column = ExteriaContentColumn(size, insets, EXTERIA_COLUMN_PAGE);
+     return CGRectMake(column.origin.x, top, column.size.width, size.height - top);
+ }
+ 
+ - (BOOL)usesCatalogHeader { return NO; }
++- (BOOL)usesAttachmentCatalogHeader { return NO; }
+ 
+ - (void)viewDidLayoutSubviews {
+     [super viewDidLayoutSubviews];
+@@ -420,6 +423,8 @@ void ExteriaGiftAlert(NSString *title, NSString *message) {
+     UIEdgeInsets insets = ExteriaLayoutInsets(self);
+     if (!ExteriaThemeIsClassic()) {
+         CGFloat height = insets.top + (ExteriaThemeIsApple() ? 52 : BAR_HEIGHT);
++        BOOL attachment = ExteriaThemeIsApple() && [self usesAttachmentCatalogHeader];
++        if (attachment) height += LARP_ATTACHMENT_HEADER_EXTRA;
+         _header.frame = CGRectMake(0, 0, size.width, height);
+         _headerLine.frame = CGRectMake(0, height - 1.0 / ExteriaScreenScale(), size.width, 1.0 / ExteriaScreenScale());
+         CGRect column = ExteriaContentColumn(size, insets, EXTERIA_COLUMN_PAGE);
+@@ -438,7 +443,8 @@ void ExteriaGiftAlert(NSString *title, NSString *message) {
+             _titleSurface.frame = ExteriaAppleTitleFrame(column, y, _back.hidden ? 8 : 60, trailing ? trailing + 16 : 8, 260);
+             if (_titleSurface) _titleLabel.frame = CGRectInset(_titleSurface.bounds, 8, 0);
+             if ([self usesCatalogHeader]) {
+-                _back.frame = CGRectMake(left+10,y,44,44);
++                _back.frame = CGRectMake(left+(attachment?LARP_ATTACHMENT_CLOSE_LEFT:10),
++                                         y+(attachment?LARP_ATTACHMENT_HEADER_EXTRA:0),44,44);
+                 _titleSurface.hidden = YES;
+                 _titleLabel.hidden = YES;
+             }
+diff --git a/app/features/gifts/exteria_larp_attachment_geometry.h b/app/features/gifts/exteria_larp_attachment_geometry.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd4346c47062eeb68a0ed2d31036969a33e8974b
+--- /dev/null
++++ b/app/features/gifts/exteria_larp_attachment_geometry.h
+@@ -0,0 +1,34 @@
++#ifndef EXTERIA_LARP_ATTACHMENT_GEOMETRY_H
++#define EXTERIA_LARP_ATTACHMENT_GEOMETRY_H
++
++/* Layout points from the 591x1280 reference on a 394pt viewport. These
++   constants are scoped to the attachment gift sheet, not the resale page. */
++#define LARP_ATTACHMENT_HEADER_EXTRA 14.0
++#define LARP_ATTACHMENT_CLOSE_LEFT 16.0
++#define LARP_ATTACHMENT_HEADER_ROW 66.0
++#define LARP_ATTACHMENT_FILTER_ROW 44.0
++#define LARP_ATTACHMENT_HEAD_GAP 12.0
++#define LARP_ATTACHMENT_BAR_EDGE 22.0
++#define LARP_ATTACHMENT_BAR_HEIGHT 63.0
++#define LARP_ATTACHMENT_BAR_RADIUS 31.5
++#define LARP_ATTACHMENT_BALANCE_EDGE 22.0
++static inline double larp_attachment_clamp(double value,double low,double high) {
++    if (!(value>low)) return low;
++    return value<high?value:high;
++}
++static inline double larp_attachment_bottom_padding(double safe_bottom) {
++    return larp_attachment_clamp(safe_bottom*0.65,12,22);
++}
++static inline double larp_attachment_grid_inset(int pinned_filter) {
++    return LARP_ATTACHMENT_HEADER_ROW+LARP_ATTACHMENT_HEAD_GAP+
++           (pinned_filter?LARP_ATTACHMENT_FILTER_ROW:0);
++}
++static inline double larp_attachment_title_progress(double scroll,double gift_heading,int offers) {
++    if(!offers) return 1;
++    double start=larp_attachment_clamp(gift_heading-52,0,10000);
++    return larp_attachment_clamp((scroll-start)/44,0,1);
++}
++static inline double larp_attachment_balance_width(double width,double desired) {
++    return larp_attachment_clamp(desired+4,64,larp_attachment_clamp(width*0.26,64,114));
++}
++#endif
+diff --git a/app/features/gifts/exteria_larp_gift_particles.h b/app/features/gifts/exteria_larp_gift_particles.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ece1abad82d03d0c3158d4b7a19f0fc3ab4c434d
+--- /dev/null
++++ b/app/features/gifts/exteria_larp_gift_particles.h
+@@ -0,0 +1,65 @@
++#ifndef EXTERIA_LARP_GIFT_PARTICLES_H
++#define EXTERIA_LARP_GIFT_PARTICLES_H
++/* Pure geometry shared by the native animation and host motion checks. */
++#include <math.h>
++#include <stdint.h>
++
++typedef struct {
++    double sx, sy, mx, my, ex, ey;
++    double size, life, phase, opacity;
++    int star;
++} larp_gift_particle;
++
++typedef struct { double x, y, rx, ry; } larp_gift_glint;
++
++static inline double larp_gift_clamp(double v, double lo, double hi) {
++    if (hi < lo) return (lo + hi) * .5;
++    return v < lo ? lo : (v > hi ? hi : v);
++}
++static inline double larp_gift_random(unsigned index, unsigned salt) {
++    uint32_t bits = ((uint32_t)index + 1u) * UINT32_C(2654435761) ^ ((uint32_t)salt + 1u) * UINT32_C(2246822519);
++    bits ^= bits >> 13; bits *= UINT32_C(3266489917); bits ^= bits >> 16;
++    return (double)(bits & UINT32_C(0xffffff)) / 16777216.0;
++}
++static inline unsigned larp_gift_particle_count(double width, double height) {
++    if (width < 100 || height < 52 || !isfinite(width) || !isfinite(height)) return 0;
++    return (unsigned)larp_gift_clamp(ceil(width / 4.7), 56, 88);
++}
++static inline larp_gift_particle larp_gift_particle_spec(unsigned index, double width, double height,
++                                                        double cx, double cy, double avatarRadius) {
++    larp_gift_particle p = {0};
++    p.star = index % 6 == 0;
++    p.size = p.star ? 6.2 + larp_gift_random(index, 1) * 6.7 : 2.8 + larp_gift_random(index, 1) * 5.6;
++    p.life = 4.8 + larp_gift_random(index, 2) * 2.7;
++    p.phase = larp_gift_random(index, 3);
++    p.opacity = .32 + larp_gift_random(index, 4) * .52;
++    double theta = 6.283185307179586 * fmod((index + .5) * .618033988749895, 1.0);
++    double radius = avatarRadius * (.72 + .72 * larp_gift_random(index, 5));
++    double margin = p.size * .5 + 1;
++    p.sx = larp_gift_clamp(cx + cos(theta) * radius, margin, width - margin);
++    p.sy = larp_gift_clamp(cy + sin(theta) * radius * .75 + 20 * larp_gift_random(index, 6), margin, height - margin);
++    double reach = fmin(width * .47, 92 + 85 * larp_gift_random(index, 7));
++    p.ex = larp_gift_clamp(p.sx + cos(theta) * reach, margin, width - margin);
++    /* Most drift up, a sparse lower arc opens the field around the title. */
++    double dy = index % 5 ? -(12 + 49 * larp_gift_random(index, 8)) : 22 + 52 * larp_gift_random(index, 8);
++    p.ey = larp_gift_clamp(p.sy + dy, margin, height - margin);
++    p.mx = larp_gift_clamp(p.sx + (p.ex - p.sx) * .46, margin, width - margin);
++    p.my = larp_gift_clamp(p.sy + (p.ey - p.sy) * .44, margin, height - margin);
++    return p;
++}
++#define LARP_GIFT_BADGE_GLINT_COUNT 9u
++static inline larp_gift_glint larp_gift_badge_glint(unsigned index, double width, double height) {
++    static const double points[9][4] = {
++        {.09,.52,2.8,1.0}, {.24,.18,1.3,1.1}, {.49,.09,1.5,.65},
++        {.78,.14,2.4,1.0}, {.91,.39,2.8,1.12}, {.91,.72,1.8,.95},
++        {.73,.88,2.65,1.0}, {.51,.91,1.3,1.15}, {.22,.87,1.9,.78}
++    };
++    const double *v = points[index % 9u];
++    larp_gift_glint g;
++    g.rx = fmin(v[2], fmin(width * .045, height * .12));
++    g.ry = g.rx * v[3];
++    g.x = larp_gift_clamp(width * v[0], g.rx + .2, width - g.rx - .2);
++    g.y = larp_gift_clamp(height * v[1], g.ry + .2, height - g.ry - .2);
++    return g;
++}
++#endif
+diff --git a/app/ui/shared/exteria_symbol.h b/app/ui/shared/exteria_symbol.h
+index ba131e07cc0ba0d7526fd2e4289950f3b60c76c1..97793f17d6c2a4de677c31176bb25d47095284b6 100644
+--- a/app/ui/shared/exteria_symbol.h
++++ b/app/ui/shared/exteria_symbol.h
+@@ -207,3 +207,8 @@ UIImage *ExteriaCheckImage(BOOL read, CGFloat pointSize, UIColor *color);
+ 
+ /* the Telegram Stars currency mark, gold on every background */
+ UIImage *ExteriaStarsGlyph(CGFloat side);
++/* Original decorative vector: a fine four-point glint, not a diamond. */
++void ExteriaAddGoldGlintPath(CGMutablePathRef path, CGPoint center, CGFloat rx, CGFloat ry);
++UIImage *ExteriaGoldGlintImage(CGFloat side);
++/* Shared gate for decorative gift particles only, not transaction state. */
++BOOL ExteriaGiftDecorativeMotionAllowed(void);
+diff --git a/app/ui/shared/exteria_symbol.m b/app/ui/shared/exteria_symbol.m
+index b823bf3eaa5730d0f8ff0ace7cc08c6a496473b1..a892ee9d7f9c1ad9c8af2cb85c948ecb7317450e 100644
+--- a/app/ui/shared/exteria_symbol.m
++++ b/app/ui/shared/exteria_symbol.m
+@@ -2,6 +2,8 @@
+ #import "exteria_platform.h"
+ #import "exteria_theme.h"
+ #import "exteria_symbol_paths.h"
++#import "exteria_lite_mode.h"
++#include <math.h>
+ 
+ static NSString *ExteriaAppleSymbolMaskName(ExteriaSymbol symbol) {
+     switch (symbol) {
+@@ -796,6 +798,120 @@ UIImage *ExteriaCheckImage(BOOL read, CGFloat pointSize, UIColor *color) {
+                               read ? pointSize * CHECK_DOUBLE_CANVAS / CHECK_CANVAS : pointSize, color);
+ }
+ 
++BOOL ExteriaGiftDecorativeMotionAllowed(void) {
++    if (ExteriaReduceMotionEnabled() || ExteriaLitePowerSaverApplied() ||
++        !ExteriaLiteEnabled(EXTERIA_LITE_PARTICLES) || !ExteriaLiteSmoothTransitions() ||
++        ![UIView areAnimationsEnabled] || [UIApplication sharedApplication].applicationState != UIApplicationStateActive) return NO;
++    if (@available(iOS 9.0, *)) {
++        if ([[NSProcessInfo processInfo] isLowPowerModeEnabled]) return NO;
++    }
++    return YES;
++}
++
++/* Thin concave tapered points: a warm cross glint is deliberately distinct
++   from the rounded five-point currency mark. */
++void ExteriaAddGoldGlintPath(CGMutablePathRef path, CGPoint c, CGFloat rx, CGFloat ry) {
++    if (!path || rx <= 0 || ry <= 0) return;
++    CGFloat a = rx * .12, b = ry * .12;
++    CGPathMoveToPoint(path, NULL, c.x, c.y-ry);
++    CGPathAddLineToPoint(path,NULL,c.x+a,c.y-b);
++    CGPathAddLineToPoint(path,NULL,c.x+rx,c.y);
++    CGPathAddLineToPoint(path,NULL,c.x+a,c.y+b);
++    CGPathAddLineToPoint(path,NULL,c.x,c.y+ry);
++    CGPathAddLineToPoint(path,NULL,c.x-a,c.y+b);
++    CGPathAddLineToPoint(path,NULL,c.x-rx,c.y);
++    CGPathAddLineToPoint(path,NULL,c.x-a,c.y-b);
++    CGPathCloseSubpath(path);
++}
++
++UIImage *ExteriaGoldGlintImage(CGFloat side) {
++    if (!isfinite(side) || side < 2 || side > 64) return nil;
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side), NO, 0);
++    CGContextRef ctx = UIGraphicsGetCurrentContext();
++    CGMutablePathRef path = CGPathCreateMutable();
++    ExteriaAddGoldGlintPath(path, CGPointMake(side*.5,side*.5), side*.44, side*.48);
++    CGContextAddPath(ctx,path);
++    [[UIColor colorWithRed:1 green:.76 blue:.23 alpha:1] setFill];
++    CGContextFillPath(ctx);
++    CGPathRelease(path);
++    UIImage *image=UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    return image;
++}
++
++static CGPathRef ExteriaRoundedGoldStarPath(CGFloat side) {
++    CGPoint vertices[10];
++    for (NSInteger i=0; i<10; i++) {
++        CGFloat theta = -(CGFloat)M_PI*.5 + .10 + i*(CGFloat)M_PI/5;
++        CGFloat radius = side*(i%2 ? .215 : .455);
++        vertices[i] = CGPointMake(side*.5+cos(theta)*radius, side*.49+sin(theta)*radius);
++    }
++    CGMutablePathRef path=CGPathCreateMutable();
++    for (NSInteger i=0;i<10;++i) {
++        CGPoint at=vertices[i], prev=vertices[(i+9)%10], next=vertices[(i+1)%10];
++        CGFloat round=i%2 ? .13 : .22;
++        CGPoint entry=CGPointMake(at.x+(prev.x-at.x)*round,at.y+(prev.y-at.y)*round);
++        CGPoint leave=CGPointMake(at.x+(next.x-at.x)*round,at.y+(next.y-at.y)*round);
++        if (!i) CGPathMoveToPoint(path,NULL,entry.x,entry.y);
++        else CGPathAddLineToPoint(path,NULL,entry.x,entry.y);
++        CGPathAddQuadCurveToPoint(path,NULL,at.x,at.y,leave.x,leave.y);
++    }
++    CGPathCloseSubpath(path);
++    return path;
++}
++
+ UIImage *ExteriaStarsGlyph(CGFloat side) {
+-    return ExteriaSymbolImage(ExteriaSymbolStars, side, [UIColor colorWithRed:250.0 / 255 green:183.0 / 255 blue:26.0 / 255 alpha:1]);
++    if (!ExteriaThemeIsApple() || !isfinite(side) || side < 3 || side > 96)
++        return ExteriaSymbolImage(ExteriaSymbolStars,side,[UIColor colorWithRed:250.0/255 green:183.0/255 blue:26.0/255 alpha:1]);
++    static NSCache *cache;
++    if (!cache) { cache = [[NSCache alloc] init]; cache.countLimit = 32; cache.totalCostLimit = 512*1024; }
++    NSString *key=[NSString stringWithFormat:@"%.2f/%.2f",(double)side,(double)ExteriaScreenScale()];
++    UIImage *ready=[cache objectForKey:key];
++    if (ready) return ready;
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side),NO,0);
++    CGContextRef ctx=UIGraphicsGetCurrentContext();
++    CGPathRef star=ExteriaRoundedGoldStarPath(side);
++    /* Original embossed vector: orange lower edge, sunny gold face, bright
++       upper left ridge. No fetched media or template-colored currency art. */
++    CGContextSaveGState(ctx);
++    CGContextSetShadowWithColor(ctx,CGSizeMake(0,side*.045),side*.035,
++        [UIColor colorWithRed:.47 green:.20 blue:.015 alpha:.34].CGColor);
++    CGContextAddPath(ctx,star);
++    [[UIColor colorWithRed:.89 green:.44 blue:.031 alpha:1] setFill];
++    CGContextFillPath(ctx);
++    CGContextRestoreGState(ctx);
++
++    CGContextSaveGState(ctx);
++    CGContextAddPath(ctx,star); CGContextClip(ctx);
++    CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
++    NSArray *colors=@[(id)[UIColor colorWithRed:1 green:.93 blue:.47 alpha:1].CGColor,
++        (id)[UIColor colorWithRed:1 green:.77 blue:.23 alpha:1].CGColor,
++        (id)[UIColor colorWithRed:.99 green:.56 blue:.07 alpha:1].CGColor];
++    CGFloat loc[3]={0,.43,1};
++    CGGradientRef face=CGGradientCreateWithColors(rgb,(CFArrayRef)colors,loc);
++    CGContextDrawLinearGradient(ctx,face,CGPointMake(side*.20,side*.10),CGPointMake(side*.82,side*.92),
++        kCGGradientDrawsBeforeStartLocation|kCGGradientDrawsAfterEndLocation);
++    CGGradientRelease(face); CGColorSpaceRelease(rgb);
++    CGContextRestoreGState(ctx);
++
++    CGContextAddPath(ctx,star);
++    CGContextSetStrokeColorWithColor(ctx,[UIColor colorWithRed:.94 green:.50 blue:.09 alpha:1].CGColor);
++    CGContextSetLineWidth(ctx,MAX(.45,side*.057)); CGContextSetLineJoin(ctx,kCGLineJoinRound);
++    CGContextDrawPath(ctx,kCGPathStroke);
++
++    CGContextSaveGState(ctx);
++    CGContextAddPath(ctx,star); CGContextClip(ctx);
++    CGContextSetStrokeColorWithColor(ctx,[UIColor colorWithRed:1 green:.97 blue:.67 alpha:.9].CGColor);
++    CGContextSetLineCap(ctx,kCGLineCapRound);
++    CGContextSetLineWidth(ctx,MAX(.44,side*.062));
++    CGContextMoveToPoint(ctx,side*.18,side*.39);
++    CGContextAddQuadCurveToPoint(ctx,side*.33,side*.35,side*.37,side*.31);
++    CGContextAddQuadCurveToPoint(ctx,side*.41,side*.21,side*.50,side*.115);
++    CGContextStrokePath(ctx);
++    CGContextRestoreGState(ctx);
++    CGPathRelease(star);
++    UIImage *image=UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    if (image.CGImage) [cache setObject:image forKey:key cost:CGImageGetBytesPerRow(image.CGImage)*CGImageGetHeight(image.CGImage)];
++    return image;
+ }
+diff --git a/tests/core/test_larp_gift_particles.c b/tests/core/test_larp_gift_particles.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..a40c5707193932b00201f2c962c0e9c0d94a9222
+--- /dev/null
++++ b/tests/core/test_larp_gift_particles.c
+@@ -0,0 +1,55 @@
++#include <assert.h>
++#include <stdio.h>
++#include <math.h>
++#include "exteria_larp_gift_particles.h"
++int main(void) {
++    unsigned long cases=0,stars=0,glints=0,up=0;
++    double minSize=100,maxSize=0,minPhase=1,maxPhase=0;
++    assert(!larp_gift_particle_count(0,174));
++    assert(!larp_gift_particle_count(393,0));
++    for (unsigned w=160; w<=1024;w+=4) {
++        for (unsigned h=108;h<=212;h+=8) {
++            unsigned n=larp_gift_particle_count(w,h);
++            assert(n>=56 && n<=88);
++            for (unsigned portrait=0;portrait<2;portrait++) {
++            unsigned ns=0;
++            double radius=portrait ? 50.0 : 36.0;
++            for (unsigned i=0;i<n;++i) {
++                larp_gift_particle p=larp_gift_particle_spec(i,w,h,w*.5,6+radius,radius);
++                double margin=p.size*.5+1;
++                assert(p.sx>=margin-.0001&&p.sx<=w-margin+.0001);
++                assert(p.mx>=margin-.0001&&p.mx<=w-margin+.0001);
++                assert(p.ex>=margin-.0001&&p.ex<=w-margin+.0001);
++                assert(p.sy>=margin-.0001&&p.sy<=h-margin+.0001);
++                assert(p.my>=margin-.0001&&p.my<=h-margin+.0001);
++                assert(p.ey>=margin-.0001&&p.ey<=h-margin+.0001);
++                assert(p.life>=4.8&&p.life<7.5 && p.phase>=0&&p.phase<1);
++                assert(p.opacity>=.32&&p.opacity<.84);
++                assert(fabs(p.ex-p.sx)/p.life<=40);
++                assert(fabs(p.ey-p.sy)/p.life<=16);
++                assert(fabs(p.ex-w*.5)+.0001>=fabs(p.sx-w*.5));
++                minSize=fmin(minSize,p.size);maxSize=fmax(maxSize,p.size);
++                minPhase=fmin(minPhase,p.phase);maxPhase=fmax(maxPhase,p.phase);
++                ns+=(unsigned)p.star; stars+=(unsigned)p.star; glints+=!p.star; up+=p.ey<=p.sy;
++                ++cases;
++            }
++            assert(ns>=9&&ns<=15);
++            }
++        }
++    }
++    assert(minSize<3.1 && maxSize>12 && minPhase<.1 && maxPhase>.9);
++    assert(up*100>=cases*75);
++    unsigned long badges=0;
++    for (unsigned w=28;w<=220;++w) for (unsigned h=18;h<=35;h++) {
++        for (unsigned i=0;i<LARP_GIFT_BADGE_GLINT_COUNT;i++) {
++            larp_gift_glint g=larp_gift_badge_glint(i,w,h);
++            assert(g.rx>0&&g.ry>0);
++            assert(g.x-g.rx>=0&&g.y-g.ry>=0);
++            assert(g.x+g.rx<=w&&g.y+g.ry<=h);
++            assert(g.y < h*.25 || g.y > h*.65 || g.x < w*.17 || g.x > w*.85);
++            ++badges;
++        }
++    }
++    printf("Motion geometry: %lu particles, %lu upward/non-increasing, %lu mini stars, %lu thin glints; %lu badge glints.\n",cases,up,stars,glints,badges);
++    return 0;
++}
+diff --git a/tests/python/test_v20_attachment_catalog_source.py b/tests/python/test_v20_attachment_catalog_source.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f13d103ac9a4e351a7590845ed0b75a427c0ffe
+--- /dev/null
++++ b/tests/python/test_v20_attachment_catalog_source.py
+@@ -0,0 +1,72 @@
++from pathlib import Path
++import unittest
++ROOT=Path(__file__).resolve().parents[2]
++def read(path): return (ROOT/path).read_text(encoding="utf-8")
++def gift(name): return read("app/features/gifts/"+name)
++class V20AttachmentCatalog(unittest.TestCase):
++    def setUp(self):
++        self.catalog=gift("exteria_gift_catalog_controller.m")
++        self.screen=gift("exteria_gift_screen.m")
++        self.grid=gift("exteria_gift_grid_view.m")
++    def test_scope_and_close_geometry(self):
++        gate=self.catalog.split("- (BOOL)usesAttachmentCatalogHeader {",1)[1].split("}",1)[0]
++        self.assertIn("ExteriaThemeIsApple() && !_collectionId && self.switchAttachment != nil",gate)
++        self.assertIn("if (ExteriaThemeIsApple() && [self usesAttachmentCatalogHeader]) top += LARP_ATTACHMENT_HEADER_EXTRA",self.screen)
++        self.assertIn("attachment?LARP_ATTACHMENT_CLOSE_LEFT:10",self.screen)
++        self.assertIn("y+(attachment?LARP_ATTACHMENT_HEADER_EXTRA:0)",self.screen)
++        self.assertIn("if ([self usesAttachmentCatalogHeader]) { [self layoutAttachmentCatalogBody:body]; return; }",self.catalog)
++    def test_authentic_star_wallet_only_and_unknown(self):
++        balance=self.catalog.split("// The base catalog balance is the authenticated Stars balance",1)[1].split("- (void)buildFilters",1)[0]
++        for x in ("_walletStars = -1","++_baseBalanceGeneration","loadStarsBalance:","generation != _baseBalanceGeneration","errorName || stars < 0","_walletStars = stars","_walletMenu.hidden = YES"):
++            self.assertIn(x,balance)
++        self.assertNotIn("ExteriaFakeGramBalance",balance)
++        self.assertNotIn("ExteriaFakeStars",balance)
++        refresh=self.catalog.split("- (void)refreshAttachmentStars {",1)[1].split("- (void)updateAttachmentHeading",1)[0]
++        self.assertIn('_walletStars < 0 ? @"—"',refresh)
++        self.assertIn("LarpCurrency(number,NO)",refresh)
++        self.assertIn("ExteriaFormattingLocale()",refresh)
++        self.assertIn("ExteriaStarsText(_walletStars)",refresh)
++        self.assertIn("ordinary text, not a separate wallet button or glass pill",self.catalog)
++        rpc=read("app/net/exteria_session_gifts.m").split("- (void)loadStarsBalance:",1)[1].split("/* worker only:",1)[0]
++        self.assertIn("exteria_stars_balance_request",rpc)
++        self.assertIn("exteria_stars_balance_parse",rpc)
++    def test_pinned_title_fades_using_actual_scroll(self):
++        title=self.catalog.split("- (void)updateAttachmentHeading {",1)[1].split("- (void)layoutAttachmentCatalogBody",1)[0]
++        for x in ("_grid.headerView == _offers","viewWithTag:94","larp_attachment_title_progress","_heading.alpha = progress","_heading.accessibilityElementsHidden"):
++            self.assertIn(x,title)
++        scroll=self.catalog.split("- (void)giftGrid:(ExteriaGiftGridView *)grid didScrollToOffset:",1)[1].split("- (void)goBack",1)[0]
++        self.assertIn("offset+grid.topInset",scroll)
++        self.assertIn("[self updateAttachmentHeading]",scroll)
++    def test_really_blurs_scrolled_rows_respects_transparency(self):
++        self.assertIn("ExteriaSystemBlur(ExteriaThemeIsDark())",self.catalog)
++        self.assertIn("_attachmentHeaderBlur.layer.mask = _attachmentHeaderFade",self.catalog)
++        layout=self.catalog.split("- (void)layoutAttachmentCatalogBody:(CGRect)body {",1)[1].split("- (void)layoutBody:",1)[0]
++        for x in ("[_grid setFrame:CGRectMake(body.origin.x,safeTop","topInset:inset","ExteriaThemeAppleOpaque() || UIAccessibilityIsReduceTransparencyEnabled()",
++            "_attachmentHeaderBlur.hidden = opaque","_attachmentHeaderTint.colors","_attachmentHeaderFade.colors","setDisableActions:YES",
++            "bringSubviewToFront:_heading","bringSubviewToFront:_attachmentBalanceCaption"):
++            self.assertIn(x,layout)
++    def test_footer_uses_real_chrome_and_keeps_items_reachable(self):
++        self.assertIn("ExteriaAppleChromeSurface(_attachmentBar,LARP_ATTACHMENT_BAR_RADIUS)",self.catalog)
++        self.assertIn("_grid.bottomInset = barPadding+LARP_ATTACHMENT_BAR_HEIGHT+12",self.catalog)
++        self.assertIn("larp_attachment_bottom_padding(ExteriaLayoutInsets(self).bottom)",self.catalog)
++        self.assertIn("attachment && ExteriaThemeIsDark()",self.catalog)
++        self.assertIn("self.switchAttachment(sender.tag)",self.catalog)
++        chat=read("app/features/chats/exteria_chat_controller.m").split("- (void)openRealGiftCatalog {",1)[1].split("/* the picture and name",1)[0]
++        for x in ("UIModalPresentationPageSheet","sheet.prefersGrabberVisible = YES","sheet.prefersScrollingExpandsWhenScrolledToEdge = YES","catalog.switchAttachment"):
++            self.assertIn(x,chat)
++    def test_geometry_only_attachment_and_market(self):
++        self.assertIn("_grid.marketLayout = _collectionId != 0",self.catalog)
++        self.assertIn("_grid.attachmentCatalogLayout = attachment",self.catalog)
++        self.assertIn("else if (_attachmentCatalogLayout && ExteriaThemeIsApple())",self.grid)
++        self.assertIn("else exteria_gift_grid_layout",self.grid)
++        self.assertIn("if (_attachmentCatalogLayout && ExteriaThemeIsApple()) return larp_market_tile_height",self.grid)
++    def test_market_retains_real_double_wallet_and_full_screen(self):
++        collection=self.catalog.split("    if (_collectionId) {\n        _walletMenu.hidden = NO;",1)[1].split("// The base catalog balance",1)[0]
++        for x in ("loadStarsBalance:","loadGramWallet:","_walletGrams","[self refreshWalletMenu]","_amount.numberOfLines = 2"):
++            self.assertIn(x,collection)
++        self.assertIn("full.modalPresentationStyle = UIModalPresentationFullScreen",self.catalog)
++        self.assertIn("detail.larpPreferredCurrencies = _currencies",self.catalog)
++    def test_particle_lifecycle_hooks(self):
++        self.assertIn("[self updateOffersParticleVisibility]",self.catalog)
++        self.assertIn("[self suspendOffersParticleVisibility]",self.catalog)
++if __name__=="__main__": unittest.main()
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..915320d6a045b03ac9d1a2fbbc8865c27b1f1562
+--- /dev/null
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -0,0 +1,60 @@
++"""Source integration tests for the bounded avatar and price particle field."""
++from pathlib import Path
++import unittest
++ROOT=Path(__file__).resolve().parents[2]
++def read(p):return (ROOT/p).read_text(encoding="utf8")
++C=read("app/features/gifts/exteria_gift_catalog_controller.m")
++G=read("app/features/gifts/exteria_gift_grid_view.m")
++S=read("app/ui/shared/exteria_symbol.m")
++class GiftParticles(unittest.TestCase):
++ def test_avatar_replaces_glyph_labels_with_phase_staggered_field(self):
++  self.assertIn("LarpRecipientParticleField",C)
++  self.assertIn("larp_gift_particle_spec",C)
++  self.assertIn("larp_gift_particle_count",C)
++  self.assertIn("ExteriaGoldGlintImage",C)
++  self.assertIn("ExteriaStarsGlyph",C)
++  self.assertIn("group.repeatCount = HUGE_VALF",C)
++  self.assertIn("spec.phase * spec.life",C)
++  self.assertNotIn("j<70",C)
++  self.assertNotIn("spark.tag = 200+j",C)
++ def test_avatar_particles_follow_real_avatar_and_viewport(self):
++  self.assertIn("avatar.initials = _dialog.initials",C)
++  self.assertIn("[avatar setPhoto:_dialog.photo cache:self.avatars]",C)
++  self.assertIn("CGRectIntersection",C)
++  self.assertIn("_grid.headerView == _offers",C)
++  self.assertIn("setFieldVisible:NO",C)
++  self.assertIn("viewDidAppear:",C)
++  self.assertIn("avatarSide = ExteriaThemeIsApple() ? 100.0 : 72.0",C)
++  self.assertIn("return ExteriaThemeIsApple() ? 512.0 : 484.0",C)
++  self.assertIn("174 + shift",C)
++  for side in (72,100):
++   shift=side-72
++   self.assertLessEqual(6+side,82+shift)
++   self.assertLessEqual(82+shift+34,119+shift)
++   self.assertLessEqual(119+shift+49,174+shift)
++   self.assertLessEqual(174+shift+197,389+shift)
++   self.assertLessEqual(389+shift+34,430+shift)
++   self.assertLessEqual(430+shift+44,484+shift)
++ def test_price_sparkles_not_diamonds_and_no_currency_change(self):
++  self.assertIn("LarpGiftPriceGlints",G)
++  self.assertIn("larp_gift_badge_glint",G)
++  self.assertIn("ExteriaAddGoldGlintPath",G)
++  self.assertNotIn("star.tag = 902",G)
++  self.assertIn("_price.image = info.starsAmount > 0 ? ExteriaStarsImage",G)
++  self.assertIn("if (info.gramAmount > 0)",G)
++  self.assertIn("!info.ribbon.length && info.starsAmount > 0",G)
++  self.assertIn("setGiftParticlePresentationActive:",G)
++ def test_motion_gates_lifecycle_at_both_effects(self):
++  for text in (C,G):
++   for gate in ("ExteriaGiftDecorativeMotionAllowed()", "ExteriaLiteModeDidChangeNotification", "UIApplicationWillResignActiveNotification", "UIApplicationDidBecomeActiveNotification", "NSProcessInfoPowerStateDidChangeNotification","ExteriaReduceMotionChangedNotification()"):
++    self.assertIn(gate,text)
++  for gate in ("ExteriaReduceMotionEnabled()", "EXTERIA_LITE_PARTICLES","ExteriaLitePowerSaverApplied()", "isLowPowerModeEnabled","UIApplicationStateActive"):
++   self.assertIn(gate,S)
++  self.assertIn("removeAllAnimations",G)
++  self.assertIn("removeFromSuperlayer",C)
++ def test_gold_star_original_emboss_vector_and_thin_cross(self):
++  for name in ("ExteriaRoundedGoldStarPath","CGContextDrawLinearGradient","CGContextDrawPath","ExteriaAddGoldGlintPath","CGPathAddQuadCurveToPoint"):
++   self.assertIn(name,S)
++  self.assertIn("ExteriaThemeIsApple()",S)
++  self.assertIn("cache.countLimit = 32",S)
++if __name__=="__main__":unittest.main()

@@ -1,0 +1,42 @@
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 5dbb5c9..cabb360 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -1670,9 +1670,9 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     sheet.session = self.session;
+     sheet.saved = _saved;
+     ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
+-    sheet.confirm = ^{
++    sheet.confirm = ^BOOL(void) {
+         ExteriaGiftDetailController *me = weak.target;
+-        return me && ExteriaFakeSetWornGift(me.session, me->_saved.gift);
++        return me ? ExteriaFakeSetWornGift(me.session, me->_saved.gift) : NO;
+     };
+     sheet.finished = ^{ [(ExteriaGiftDetailController *)weak.target refreshWearTitle]; };
+     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index 99aad41..4291bb6 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -577,6 +577,8 @@ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSDat
+     state[@"nfts"] = nfts;
+     return VGWrite(session, account, state);
+ }
++static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ownerId);
++
+ /* the upgrade roulette pool: variants already present in the local store,
+    topped up with a small curated set so a plain saved gift can always roll */
+ NSArray *ExteriaFakeUpgradePool(ExteriaSession *session, ExteriaStarGift *gift) {
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index f3ae536..4675b01 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -58,6 +58,8 @@ class GiftParticles(unittest.TestCase):
+   visual=read("app/features/settings/exteria_visual_gram.m")
+   self.assertIn("ExteriaFakeUpgradePool",visual)
+   self.assertIn("ExteriaFakeSetUsername",visual)
++  self.assertIn("static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ownerId);",visual)
++  self.assertIn("return me ? ExteriaFakeSetWornGift",detail)
+  def test_price_sparkles_not_diamonds_and_no_currency_change(self):
+   self.assertIn("LarpGiftPriceGlints",G)
+   self.assertIn("larp_gift_badge_glint",G)

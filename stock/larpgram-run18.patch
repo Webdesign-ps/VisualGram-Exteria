@@ -1,0 +1,1333 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 79b287e..ca370be 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -102,6 +102,8 @@
+ #import "exteria_split_controller.h"
+ #import "exteria_theme.h"
+ #import "exteria_apple_surface.h"
++#import "exteria_blur.h"
++#import "exteria_string_drawing.h"
+ #import "exteria_language.h"
+ #import "exteria_lite_mode.h"
+ #import "exteria_animation.h"
+@@ -238,6 +240,17 @@ static NSString *ExteriaMessageSummary(ExteriaMessage *message);
+ }
+ @end
+ 
++/* A floating header is not a full-width control: gaps between the real
++   buttons let the user touch the messages underneath. */
++@interface ExteriaChatFloatingHeader : UIView
++@end
++@implementation ExteriaChatFloatingHeader
++- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
++    UIView *hit = [super hitTest:point withEvent:event];
++    return hit == self ? nil : hit;
++}
++@end
++
+ @interface ExteriaChatController () <ExteriaBackSwipeBlocking, UITableViewDataSource, UITableViewDelegate, ExteriaInputBarDelegate, ExteriaInputPanelDelegate, ExteriaAttachSheetDelegate,
+                                       ExteriaMessageCellDelegate, ExteriaRoundChain, UIAlertViewDelegate, ExteriaChatBotsHost, UIDocumentInteractionControllerDelegate> {
+     UIDocumentInteractionController *_document;
+@@ -976,6 +989,7 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+     _joinPending = _dialog.peerKind == 3 && _dialog.left && !_pinnedList && [self membershipRequired];
+     if (_joinPending) _input.actionTitle = NSLocalizedString(@"chat.join", nil);
+     _input.delegate = self;
++    _input.giftAvailable = [self canOpenComposerGift];
+     if (_dialog.kind == EXTERIA_DIALOG_CHANNEL && !_dialog.canPost) {
+         _input.writable = NO;
+         _input.readOnlyNote = NSLocalizedString(@"chat.readonly", nil);
+@@ -1098,7 +1112,8 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+         [_toEnd setImage:ExteriaClassicRoundButtonImage(ExteriaSymbolArrowDown, 44, NO) forState:UIControlStateNormal];
+         [_toEnd setImage:ExteriaClassicRoundButtonImage(ExteriaSymbolArrowDown, 44, YES) forState:UIControlStateHighlighted];
+     } else {
+-        ExteriaPopupSurface(_toEnd, ExteriaThemeIsMaterial() ? 14 : 22, ExteriaThemeIsMaterial() ? ExteriaMaterialPrimaryContainer() : ExteriaColorCard());
++        if (ExteriaThemeIsApple()) ExteriaAppleChromeSurface(_toEnd, 22);
++        else ExteriaPopupSurface(_toEnd, ExteriaThemeIsMaterial() ? 14 : 22, ExteriaThemeIsMaterial() ? ExteriaMaterialPrimaryContainer() : ExteriaColorCard());
+         _toEnd.layer.shadowColor = [UIColor blackColor].CGColor;
+         _toEnd.layer.shadowOpacity = 0.25f;
+         _toEnd.layer.shadowRadius = 5;
+@@ -1116,7 +1131,8 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+         [_reactionJump setBackgroundImage:ExteriaClassicRedRoundButtonImage(ExteriaSymbolHeart, 44, NO) forState:UIControlStateNormal];
+         [_reactionJump setBackgroundImage:ExteriaClassicRedRoundButtonImage(ExteriaSymbolHeart, 44, YES) forState:UIControlStateHighlighted];
+     } else {
+-        ExteriaPopupSurface(_reactionJump, ExteriaThemeIsMaterial() ? 14 : 22, ExteriaThemeIsMaterial() ? ExteriaMaterialPrimaryContainer() : ExteriaColorCard());
++        if (ExteriaThemeIsApple()) ExteriaAppleChromeSurface(_reactionJump, 22);
++        else ExteriaPopupSurface(_reactionJump, ExteriaThemeIsMaterial() ? 14 : 22, ExteriaThemeIsMaterial() ? ExteriaMaterialPrimaryContainer() : ExteriaColorCard());
+         _reactionJump.layer.shadowColor = [UIColor blackColor].CGColor;
+         _reactionJump.layer.shadowOpacity = 0.25f;
+         _reactionJump.layer.shadowRadius = 5;
+@@ -1193,7 +1209,7 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+         self.navigationItem.rightBarButtonItems = [NSArray arrayWithObjects:dotsItem, avatarItem, nil];
+         return;
+     }
+-    _header = [[UIView alloc] init];
++    _header = ExteriaThemeIsApple() ? [[ExteriaChatFloatingHeader alloc] init] : [[UIView alloc] init];
+     _header.backgroundColor = ExteriaColorBar();
+     [root addSubview:_header];
+     _headerLine = [[UIView alloc] init];
+@@ -1201,7 +1217,7 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+     [_header addSubview:_headerLine];
+     /* the arrow is a picture of the app in the color of the title, like the dots at the other end of the bar, and not a chevron drawn in the color of the accent */
+     _back = [ExteriaButton() retain];
+-    [_back setImage:ExteriaSymbolImage(ExteriaSymbolBack, ExteriaThemeIsApple() ? 26 : 22, ExteriaColorTitle()) forState:UIControlStateNormal];
++    [_back setImage:ExteriaSymbolImage(ExteriaSymbolBack, ExteriaThemeIsApple() ? 23 : 22, ExteriaColorTitle()) forState:UIControlStateNormal];
+     _back.accessibilityLabel = NSLocalizedString(@"phone.back", nil);
+     [_back addTarget:self action:@selector(goBack) forControlEvents:UIControlEventTouchUpInside];
+     [_header addSubview:_back];
+@@ -1262,27 +1278,48 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+         [_header insertSubview:_titleSurface atIndex:0];
+         _statusFade = [[UIView alloc] init];
+         _statusFade.userInteractionEnabled = NO;
+-        ExteriaAppleSurfaceTintedFill(_statusFade, 0.88, 0.48);
++        // Status icons sit over a short, fading native backdrop blur rather
++        // than a full rectangular glass plate covering messages.
++        BOOL reduce = ExteriaThemeAppleOpaque();
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
++        if (@available(iOS 8.0,*)) reduce = reduce || UIAccessibilityIsReduceTransparencyEnabled();
++#endif
++        UIView *statusBlur = reduce ? nil : ExteriaSystemBlur(ExteriaThemeIsDark());
++        _statusFade.backgroundColor = statusBlur ? [UIColor clearColor] : ExteriaColorBar();
++        if (statusBlur) {
++            statusBlur.frame = _statusFade.bounds;
++            statusBlur.userInteractionEnabled = NO;
++            statusBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++            [_statusFade addSubview:statusBlur];
++            UIView *scrim = [[[UIView alloc] initWithFrame:_statusFade.bounds] autorelease];
++            scrim.autoresizingMask = statusBlur.autoresizingMask;
++            scrim.userInteractionEnabled = NO;
++            scrim.backgroundColor = [ExteriaColorBar() colorWithAlphaComponent:.18];
++            [_statusFade addSubview:scrim];
++        }
+         CAGradientLayer *fade = [CAGradientLayer layer];
+         id solid = (id)[UIColor blackColor].CGColor;
+-        fade.colors = [NSArray arrayWithObjects:solid, solid, (id)[UIColor clearColor].CGColor, nil];
++        id softer = (id)[UIColor colorWithWhite:0 alpha:.72].CGColor;
++        fade.colors = [NSArray arrayWithObjects:solid, softer, (id)[UIColor clearColor].CGColor, nil];
+         _statusFade.layer.mask = fade;
+         [root insertSubview:_statusFade belowSubview:_header];
+         CGFloat alpha = ExteriaThemeIsDark() ? 0.64 : 0.74;
+-        ExteriaAppleSurfaceWithAlpha(_titleSurface, 20, alpha);
++        ExteriaAppleChromeSurface(_titleSurface, 22);
+         ExteriaAppleSurfaceWithAlpha(_back, 22, alpha);
++        _title.numberOfLines = 1;
++        ExteriaLabelFitToWidth(_backBadge,9);
+         if (_dock) ExteriaAppleSurfaceWithAlpha(_dock, 20, alpha);
+         ExteriaAppleSurfaceWithAlpha(_voiceBar, VOICE_HEIGHT / 2, alpha);
+         _backBadge.backgroundColor = ExteriaColorTitle();
+         _backBadge.textColor = ExteriaColorBar();
+         if (_topicIcon && !_pinnedList) {
+-            ExteriaAppleSurfaceWithAlpha(_menuButton, 20, alpha);
++            ExteriaAppleSurfaceWithAlpha(_menuButton, 22, alpha);
+         } else {
+             _title.textAlignment = ExteriaTextAlignmentCenter;
+             _subtitle.textAlignment = ExteriaTextAlignmentCenter;
+             /* the portrait opens the menu, the name and status still open the profile */
+             [_menuButton setImage:nil forState:UIControlStateNormal];
+-            _menuButton.layer.cornerRadius = 20;
++            _menuButton.layer.cornerRadius = 22;
+             _menuButton.layer.borderWidth = 1.0 / ExteriaScreenScale();
+             _menuButton.layer.borderColor = _back.layer.borderColor;
+             _avatar.userInteractionEnabled = NO;
+@@ -3056,32 +3093,39 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+     _subtitle.font = ExteriaFontRegular(13);
+     if (floating) {
+         _statusFade.hidden = insets.top <= 0;
+-        CGRect edgeFrame = CGRectMake(0, 0, size.width, insets.top + 44);
++        CGRect edgeFrame = CGRectMake(0, 0, size.width, insets.top + (compact ? 0 : 64));
+         if (!CGRectEqualToRect(_statusFade.frame, edgeFrame)) {
+             _statusFade.frame = edgeFrame;
+             CAGradientLayer *fade = (CAGradientLayer *)_statusFade.layer.mask;
+             fade.frame = _statusFade.bounds;
+-            NSNumber *end = [NSNumber numberWithDouble:insets.top / edgeFrame.size.height];
++            NSNumber *end = [NSNumber numberWithDouble:MIN(1,insets.top * .72 / MAX(1,edgeFrame.size.height))];
+             fade.locations = [NSArray arrayWithObjects:[NSNumber numberWithInt:0], end, [NSNumber numberWithInt:1], nil];
+         }
+         CGFloat y = insets.top + 10;
+-        CGFloat backWidth = badge > 0 ? 44 + badge : 44;
+-        _back.frame = CGRectMake(left + 8, y - 2, backWidth, 44);
+-        _back.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+-        _back.contentEdgeInsets = UIEdgeInsetsMake(0, 9, 0, 0);
+-        _backBadge.frame = CGRectMake(left + 44, y + 11, badge, 18);
+-        _menuButton.frame = CGRectMake(edge - 48, y, 40, 40);
++        CGFloat side = width >= 350 ? 16 : 8;
++        badge = MIN(badge,MAX(18,MIN(64,width*.18)));
++        CGFloat backWidth = badge > 0 ? 40 + badge : 44;
++        _back.frame = CGRectMake(left + side, y, backWidth, 44);
++        _back.contentHorizontalAlignment = badge > 0 ? UIControlContentHorizontalAlignmentLeft : UIControlContentHorizontalAlignmentCenter;
++        _back.contentEdgeInsets = UIEdgeInsetsMake(0, badge > 0 ? 8 : 0, 0, 0);
++        _backBadge.frame = CGRectMake(left + side + 31, y + 13, badge, 18);
++        _menuButton.frame = CGRectMake(edge - side - 44, y, 44, 44);
+         BOOL topic = _topicIcon && !_pinnedList;
+-        _titleSurface.frame = ExteriaAppleTitleFrame(column, y, _back.hidden ? 8 : backWidth + 16, _pinnedList ? 8 : 56, topic ? 360 : 300);
+-        CGFloat x = CGRectGetMinX(_titleSurface.frame);
+-        CGFloat span = _titleSurface.bounds.size.width;
+-        _avatar.frame = CGRectInset(_menuButton.frame, 3, 3);
++        CGFloat titleText = [_title sizeThatFits:CGSizeMake(360,24)].width;
++        CGFloat statusText = hasStatus ? [_subtitle sizeThatFits:CGSizeMake(360,18)].width : 0;
++        CGFloat limit = MIN(topic ? 360 : 300,MAX(152,MAX(titleText,statusText)+(topic ? 58 : 24)));
++        CGRect titleFrame = ExteriaAppleTitleFrame(column, y, _back.hidden ? side : side+backWidth+10, _pinnedList ? side : side+54, limit);
++        titleFrame.size.height = 44;
++        _titleSurface.frame = titleFrame;
++        CGFloat x = CGRectGetMinX(titleFrame);
++        CGFloat span = titleFrame.size.width;
++        _avatar.frame = CGRectInset(_menuButton.frame, 2, 2);
+         _topicIcon.hidden = !topic;
+         _topicIcon.frame = CGRectMake(x + 7, y + 4, 32, 32);
+         CGFloat textX = x + (topic ? 44 : 10);
+         CGFloat textWidth = MAX(0, x + span - 10 - textX);
+-        _title.frame = CGRectMake(textX, y + (hasStatus ? 1 : 9), textWidth, 22);
+-        _subtitle.frame = CGRectMake(textX, y + 22, textWidth, 16);
++        _title.frame = CGRectMake(textX, y + (hasStatus ? 3 : 11), textWidth, 22);
++        _subtitle.frame = CGRectMake(textX, y + 24, textWidth, 16);
+     } else {
+         /* the count stands against the arrow, and the picture and the name move over by what it takes beyond the room the arrow leaves */
+         CGFloat shift = alone ? 36 : -MAX(0, badge - 14);
+@@ -3153,7 +3197,9 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+     _pinnedListButton.frame = CGRectMake(pinnedWidth - 48, 0, 44, PINNED_HEIGHT);
+     _pinnedTitle.frame = CGRectMake(pinnedX, 6, pinnedWidth - pinnedX - pinnedRight, 17);
+     _pinnedText.frame = CGRectMake(pinnedX, 24, pinnedWidth - pinnedX - pinnedRight, 18);
+-    _toEnd.frame = CGRectMake(CGRectGetMaxX(column) - 56, inputY - contextHeight - 56, 44, 44);
++    CGFloat endInset = floating ? (width >= 360 && !_input.senderVisible && !_input.menuTitle.length ? 24 : 8) : 12;
++    CGFloat endGap = floating ? 6 : 12;
++    _toEnd.frame = CGRectMake(edge - endInset - 44, inputY - contextHeight - endGap - 44, 44, 44);
+     [self placeReactionJump];
+     _toast.frame = CGRectMake(CGRectGetMidX(column) - 60, headerHeight + 10, 120, 28);
+     if (_pollNotice) {
+@@ -3235,6 +3281,7 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+         _reader.insets = insets;
+         [_reader setNeedsLayout];
+     }
++    [self refreshViewportBubbleGradients];
+     _layingOutChat = NO;
+     [self refreshToEnd];
+ }
+@@ -3325,6 +3372,7 @@ static NSString *ExteriaBareEmoji(NSString *emoji) {
+     /* no screen over the whole display is up, so a bar one of them left hidden comes back */
+     ExteriaStatusBarSettle();
+     [self refreshBackBadge];
++    _input.giftAvailable = [self canOpenComposerGift];
+     _visible = YES;
+     [self rebuildItems];
+     [self restoreVisibleEmoji];
+@@ -5377,6 +5425,7 @@ static void ExteriaRedrawTree(UIView *view) {
+     cell.stickerLibrary = _stickers;
+     [cell configureWithItem:item media:_media avatars:_avatars];
+     [cell setSelecting:_selecting selected:[_selectedIds containsObject:[NSNumber numberWithInt:item.message.messageId]] animated:NO];
++    if (ExteriaThemeIsApple() && ExteriaThemeIsDark()) [cell updateViewportBubbleGradientInTable:_table];
+ }
+ 
+ - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+@@ -5384,6 +5433,7 @@ static void ExteriaRedrawTree(UIView *view) {
+     (void)indexPath;
+     if ([cell isKindOfClass:[ExteriaMessageCell class]]) {
+         [(ExteriaMessageCell *)cell setAnimating:_visible];
++        if (ExteriaThemeIsApple() && ExteriaThemeIsDark()) [(ExteriaMessageCell *)cell updateViewportBubbleGradientInTable:_table];
+         [self scheduleReplyPreviews];
+     }
+ }
+@@ -5457,7 +5507,15 @@ static void ExteriaRedrawTree(UIView *view) {
+     }
+ }
+ 
++- (void)refreshViewportBubbleGradients {
++    if (!ExteriaThemeIsApple() || !ExteriaThemeIsDark()) return;
++    for (UITableViewCell *cell in _table.visibleCells)
++        if ([cell isKindOfClass:[ExteriaMessageCell class]])
++            [(ExteriaMessageCell *)cell updateViewportBubbleGradientInTable:_table];
++}
++
+ - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
++    if (scrollView == _table) [self refreshViewportBubbleGradients];
+     if (_updatingItems || _layingOutChat || _keyboardMoving) return;
+     CGFloat distance = scrollView.contentSize.height - scrollView.contentOffset.y - scrollView.bounds.size.height + scrollView.contentInset.bottom;
+     BOOL moving = scrollView.tracking || scrollView.dragging || scrollView.decelerating;
+@@ -6668,6 +6726,15 @@ static void ExteriaRedrawTree(UIView *view) {
+ 
+ #pragma mark attaching
+ 
++- (void)inputBarDidTapGift:(ExteriaInputBar *)bar {
++    // Opening the real catalog is a user action, not an automatic send.
++    // Recheck mode because the catalog permits local previews in other routes.
++    if (bar != _input || !_input.writable || _input.actionTitle.length || !_visible ||
++        ![self canOpenComposerGift]) return;
++    [self.view endEditing:YES];
++    [self openRealGiftCatalog];
++}
++
+ - (void)inputBarDidTapAttach:(ExteriaInputBar *)bar {
+     (void)bar;
+     [self.view endEditing:YES];
+@@ -8064,6 +8131,11 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+     return _dialog.kind == EXTERIA_DIALOG_USER && !_dialog.saved;
+ }
+ 
++- (BOOL)canOpenComposerGift {
++    return [self canReceiveGift] && !_pinnedList && !_dialog.deleted &&
++        !_dialog.replies && !_dialog.savedSource && !ExteriaFakeGiftsEnabled(_session);
++}
++
+ - (void)celebrateGift {
+     if (!self.view.window || ExteriaReduceMotionEnabled() || !ExteriaLiteSmoothTransitions()) return;
+     UIView *host = self.view;
+diff --git a/app/features/chats/exteria_chat_item.m b/app/features/chats/exteria_chat_item.m
+index aca931d..f351704 100644
+--- a/app/features/chats/exteria_chat_item.m
++++ b/app/features/chats/exteria_chat_item.m
+@@ -962,7 +962,7 @@ static CGSize ExteriaPictureSize(ExteriaMedia *media, CGFloat widthMax, BOOL fil
+     CGFloat side = _kind == ExteriaChatItemSticker ? STICKER_SIDE * ExteriaChatStickerScale() / 100.0 : STICKER_SIDE;
+     CGFloat scale = MIN(side, width - 2 * SIDE_MARGIN) / MAX(w, h);
+     CGSize picture = CGSizeMake(MAX(60, floor(w * scale)), MAX(60, floor(h * scale)));
+-    CGFloat top = _joinsPrevious ? SPACING_NEAR : SPACING_FAR;
++    CGFloat top = _joinsPrevious ? SPACING_NEAR : (ExteriaAppleNightChatPalette() ? 6.0 : SPACING_FAR);
+     CGFloat x = _message.outgoing ? width - SIDE_MARGIN - picture.width : [self incomingLeft];
+     _bubbleFrame = CGRectMake(x, top, picture.width, picture.height);
+     _pictureFrame = CGRectMake(0, 0, picture.width, picture.height);
+@@ -975,7 +975,7 @@ static CGSize ExteriaPictureSize(ExteriaMedia *media, CGFloat widthMax, BOOL fil
+ /* the time sits below the circle, clear of the playback ring */
+ - (void)layoutRoundForWidth:(CGFloat)width {
+     CGFloat side = MIN(ROUND_SIDE_MAX, floor(width * 0.62));
+-    CGFloat top = _joinsPrevious ? SPACING_NEAR : SPACING_FAR;
++    CGFloat top = _joinsPrevious ? SPACING_NEAR : (ExteriaAppleNightChatPalette() ? 6.0 : SPACING_FAR);
+     CGFloat x = _message.outgoing ? width - SIDE_MARGIN - side : [self incomingLeft];
+     _bubbleFrame = CGRectMake(x, top, side, side);
+     _pictureFrame = CGRectMake(0, 0, side, side);
+@@ -1097,7 +1097,8 @@ static NSString *ExteriaPollKindLine(ExteriaPoll *poll) {
+     if (!_replyTitle.length) return;
+     /* the quote is a plate: a rounded bar inset 6 points from its left edge, then the name and a line of the message, with 6 points above and below */
+     CGFloat room = MAX(1, width - QUOTE_LEFT - QUOTE_RIGHT);
+-    _replyTitleLayout = [[ExteriaTextLayout layoutForName:_replyTitle font:ExteriaFontSemibold((CGFloat)ExteriaChatTextSize() - 1) color:_replyColor width:room] retain];
++    UIColor *titleInk = ExteriaAppleNightChatPalette() && _message.outgoing ? [UIColor whiteColor] : _replyColor;
++    _replyTitleLayout = [[ExteriaTextLayout layoutForName:_replyTitle font:ExteriaFontSemibold((CGFloat)ExteriaChatTextSize() - 1) color:titleInk width:room] retain];
+     UIColor *ink = ExteriaColorBubbleText(_message.outgoing);
+     _replyTextLayout = [[ExteriaTextLayout layoutForText:_replyText entities:_replyEntities font:ExteriaFontRegular((CGFloat)ExteriaChatTextSize() - 1) color:ink linkColor:ink width:room maxLines:1 flush:0] retain];
+     /* the quote is not tappable, so a covered spoiler in it could never be opened and left a bare plate */
+@@ -1408,7 +1409,7 @@ static NSUInteger ExteriaCustomEmojiOnlyCount(ExteriaMessage *message) {
+     /* the comments row takes the foot of the bubble, under the line with the time */
+     CGFloat commentsRoom = _commentsText.length ? COMMENTS_HEIGHT : 0;
+     bubbleHeight += commentsRoom;
+-    CGFloat top = _joinsPrevious ? SPACING_NEAR : SPACING_FAR;
++    CGFloat top = _joinsPrevious ? SPACING_NEAR : (ExteriaAppleNightChatPalette() ? 6.0 : SPACING_FAR);
+     CGFloat x = outgoing ? width - SIDE_MARGIN - bubbleWidth : [self incomingLeft];
+     _bubbleFrame = CGRectMake(x, top, bubbleWidth, bubbleHeight);
+     if (picture || albumed) _pictureFrame = CGRectMake(PICTURE_INSET, pictureTop, bubbleWidth - 2 * PICTURE_INSET, pictureSize.height);
+diff --git a/app/features/chats/exteria_input_bar.h b/app/features/chats/exteria_input_bar.h
+index ab8be42..291c268 100644
+--- a/app/features/chats/exteria_input_bar.h
++++ b/app/features/chats/exteria_input_bar.h
+@@ -27,6 +27,8 @@ typedef enum { ExteriaBotKeyboardNone, ExteriaBotKeyboardOffered, ExteriaBotKeyb
+ /* the finger came up; cancelled is set when it had slid away to the left */
+ - (void)inputBar:(ExteriaInputBar *)bar didFinishRecordingCancelled:(BOOL)cancelled;
+ @optional
++/* a separate gift shortcut opens an eligible, genuine gift catalog; it sends nothing */
++- (void)inputBarDidTapGift:(ExteriaInputBar *)bar;
+ /* the send button was held with words in the field: the screen offers to send without a sound or later */
+ - (void)inputBarDidHoldSend:(ExteriaInputBar *)bar;
+ /* the pill left of the field, the bot's menu or its web app */
+@@ -65,6 +67,8 @@ typedef enum { ExteriaBotKeyboardNone, ExteriaBotKeyboardOffered, ExteriaBotKeyb
+ /* false for a chat the person cannot write in, such as a channel, which swaps the field for a note */
+ @property (nonatomic, assign) BOOL writable;
+ @property (nonatomic, copy) NSString *readOnlyNote;
++/* Only the chat controller can offer the separate genuine gift shortcut. */
++@property (nonatomic, assign) BOOL giftAvailable;
+ 
+ /* the height the bar wants for the text it holds, without the bottom safe area */
+ /* the timer of the recording shown in place of the field while the button is held */
+diff --git a/app/features/chats/exteria_input_bar.m b/app/features/chats/exteria_input_bar.m
+index ab8cd23..39184dd 100644
+--- a/app/features/chats/exteria_input_bar.m
++++ b/app/features/chats/exteria_input_bar.m
+@@ -19,6 +19,14 @@
+ 
+ #define MARGIN 8.0
+ #define FIELD_MIN 36.0
++#define APPLE_FIELD_MIN 40.0
++#define APPLE_CONTROL 40.0
++#define APPLE_PANEL_WIDTH 34.0
++#define APPLE_GIFT_WIDTH 34.0
++
++static CGFloat ExteriaInputFieldMinimum(void) {
++    return ExteriaThemeIsApple() ? APPLE_FIELD_MIN : FIELD_MIN;
++}
+ /* the least the field may be: the smiley, the clip and the button of a bot's keyboard, with a few letters between them. the room that the menu of a bot and the picture of the sender take
+    is taken from what is left over this */
+ #define FIELD_MIN_WIDTH 168.0
+@@ -34,6 +42,7 @@ static CGFloat ExteriaInputIdleHeight(void) {
+ 
+ static CGFloat ExteriaInputVerticalMargin(void) {
+     /* a half point puts the bitmap of the round button between two pixels of a screen without retina, which drew its top and bottom row cut */
++    if (ExteriaThemeIsApple()) return ExteriaIsPad() ? MAX(3,floor((ExteriaInputIdleHeight() - APPLE_FIELD_MIN) / 2)) : 4;
+     return ExteriaIsPad() ? floor((ExteriaInputIdleHeight() - FIELD_MIN) / 2) : MARGIN;
+ }
+ 
+@@ -84,6 +93,8 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     UILabel *_placeholder;
+     UIButton *_panelButton;
+     UIButton *_attachButton;
++    UIButton *_giftButton;
++    BOOL _giftAvailable;
+     UIButton *_send;
+     UILongPressGestureRecognizer *_hold;
+     UIView *_recording;
+@@ -164,7 +175,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+         [self addSubview:_toolbar];
+     }
+     _writable = YES;
+-    _fieldHeight = FIELD_MIN;
++    _fieldHeight = ExteriaInputFieldMinimum();
+     _hairline = [[UIView alloc] init];
+     _hairline.backgroundColor = classic ? ExteriaColorHairline() : (ExteriaImportedThemeColor("chat.inputPanel.panelSeparator") ?: ExteriaColorHairline());
+     _hairline.hidden = classic || ExteriaThemeIsApple();
+@@ -174,7 +185,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     _field.backgroundColor = classic ? ExteriaClassicInputFill() : (ExteriaImportedThemeColor("chat.inputPanel.inputBg") ?: ExteriaColorField());
+     _field.layer.cornerRadius = FIELD_MIN / 2;
+     if (ExteriaThemeIsApple()) {
+-        ExteriaAppleSurfaceWithAlpha(_field, FIELD_MIN / 2, ExteriaThemeIsDark() ? 0.70 : 0.78);
++        ExteriaAppleChromeSurface(_field, APPLE_FIELD_MIN / 2);
+     }
+     if (classic) {
+         /* the thin edge of the text box of the old messaging bars: the fill a little darker, not the accent */
+@@ -210,7 +221,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+ 
+     _placeholder = [[UILabel alloc] init];
+     _placeholder.backgroundColor = [UIColor clearColor];
+-    _placeholder.font = ExteriaFontRegular(16);
++    _placeholder.font = ExteriaThemeIsApple() ? _text.font : ExteriaFontRegular(16);
+     _placeholder.textColor = classic ? ExteriaColorMuted() : (ExteriaImportedThemeColor("chat.inputPanel.inputPlaceholder_v2") ?: ExteriaColorMuted());
+     _placeholder.text = NSLocalizedString(@"chat.placeholder", nil);
+     _placeholder.userInteractionEnabled = NO;
+@@ -225,10 +236,18 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     [_attachButton addTarget:self action:@selector(attachTapped) forControlEvents:UIControlEventTouchUpInside];
+     _attachButton.accessibilityLabel = NSLocalizedString(@"chat.attach", nil);
+     if (ExteriaThemeIsApple()) {
+-        ExteriaAppleSurface(_attachButton, BUTTON / 2);
++        ExteriaAppleSurface(_attachButton, APPLE_CONTROL / 2);
+         [self addSubview:_attachButton];
+     } else [_field addSubview:_attachButton];
+ 
++    if (ExteriaThemeIsApple()) {
++        _giftButton = [ExteriaButton() retain];
++        [_giftButton addTarget:self action:@selector(giftTapped) forControlEvents:UIControlEventTouchUpInside];
++        _giftButton.accessibilityLabel = NSLocalizedString(@"attach.gift", nil);
++        _giftButton.hidden = YES;
++        [_field addSubview:_giftButton];
++    }
++
+     _botButton = [ExteriaButton() retain];
+     [_botButton addTarget:self action:@selector(botKeyboardTapped) forControlEvents:UIControlEventTouchUpInside];
+     _botButton.accessibilityLabel = NSLocalizedString(@"bots.keyboard", nil);
+@@ -271,11 +290,13 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     _mode = (ExteriaRecordMode)[[NSUserDefaults standardUserDefaults] integerForKey:ExteriaRecordModeKey];
+     if (_mode != ExteriaRecordRound) _mode = ExteriaRecordVoice;
+     _send = [ExteriaButton() retain];
+-    _send.frame = CGRectMake(0, 0, BUTTON, BUTTON);
++    CGFloat sendSide = ExteriaThemeIsApple() ? APPLE_CONTROL : BUTTON;
++    _send.frame = CGRectMake(0, 0, sendSide, sendSide);
+     /* the classic button is a bitmap of its own, see refreshControls */
+     if (!classic) {
+         _send.backgroundColor = ExteriaColorAccent();
+         [self applySendShape];
++        if (ExteriaThemeIsApple()) _send.clipsToBounds = YES;
+     }
+     [_send addTarget:self action:@selector(sendTapped) forControlEvents:UIControlEventTouchUpInside];
+     _onceChip = [ExteriaButton() retain];
+@@ -294,7 +315,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     [self addSubview:_send];
+ 
+     _recording = [[UIView alloc] init];
+-    if (ExteriaThemeIsApple()) ExteriaAppleSurface(_recording, FIELD_MIN / 2);
++    if (ExteriaThemeIsApple()) ExteriaAppleSurface(_recording, APPLE_FIELD_MIN / 2);
+     else _recording.backgroundColor = _field.backgroundColor;
+     _recording.layer.cornerRadius = FIELD_MIN / 2;
+     _recording.hidden = YES;
+@@ -378,6 +399,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     [_placeholder release];
+     [_panelButton release];
+     [_attachButton release];
++    [_giftButton release];
+     [_botButton release];
+     [_menuPill release];
+     [_senderButton release];
+@@ -423,11 +445,26 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+ }
+ 
+ /* the field and its buttons, the note of a chat that cannot be written in and the wide button each have their turn */
++- (BOOL)giftAvailable { return _giftAvailable; }
++
++- (void)setGiftAvailable:(BOOL)available {
++    if (_giftAvailable == available) return;
++    _giftAvailable = available;
++    [self refreshControls];
++    [self setNeedsLayout];
++}
++
++- (BOOL)wantsGiftShortcut {
++    return _giftButton && _giftAvailable && _writable && !_actionTitle.length &&
++        !_field.hidden && !_holding && !_lockedRecording && ![self trimmedText].length;
++}
++
+ - (void)applyVisibility {
+     BOOL action = _actionTitle.length > 0;
+     (_noteSurface ?: _note).hidden = _writable || action;
+     _field.hidden = !_writable || action;
+     if (ExteriaThemeIsApple()) _attachButton.hidden = _field.hidden || _holding || _lockedRecording;
++    if (_giftButton && ![self wantsGiftShortcut]) _giftButton.hidden = YES;
+     _send.hidden = !_writable || action;
+     _menuPill.hidden = !_writable || action || !_menuTitle.length;
+     _senderButton.hidden = !_writable || action || !_senderVisible;
+@@ -503,13 +540,19 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+ - (void)refreshControls {
+     BOOL apple = ExteriaThemeIsApple();
+     UIColor *glyph = ExteriaColorSecondary();
++    UIColor *outerGlyph = apple ? ExteriaColorTitle() : glyph;
+     ExteriaSymbol panel = _panelShown ? ExteriaSymbolKeyboard : ExteriaSymbolSmiley;
+     UIImage *panelImage = apple ? ExteriaAppleInputImage(_panelShown ? @"keyboard" : @"stickers", panel, 24, glyph)
+                                : ExteriaSymbolImage(panel, 24, glyph);
+-    UIImage *attachment = apple ? ExteriaAppleInputImage(@"attach", ExteriaSymbolPaperclip, 30, glyph)
++    UIImage *attachment = apple ? ExteriaAppleInputImage(@"attach", ExteriaSymbolPaperclip, 27, outerGlyph)
+                                 : ExteriaSymbolImage(ExteriaSymbolPaperclip, 24, glyph);
+     ExteriaInputSetImage(_panelButton, panelImage, UIControlStateNormal);
+     ExteriaInputSetImage(_attachButton, attachment, UIControlStateNormal);
++    if (_giftButton) {
++        ExteriaInputSetImage(_giftButton, ExteriaSymbolImage(ExteriaSymbolGift, 24, glyph), UIControlStateNormal);
++        if (![self wantsGiftShortcut]) _giftButton.hidden = YES;
++        [self setNeedsLayout];
++    }
+     ExteriaInputSetImage(_botButton, _botState == ExteriaBotKeyboardOpen ? ExteriaSymbolImage(ExteriaSymbolKeyboard, 24, glyph) : ExteriaSymbolImage(ExteriaSymbolApps, 24, glyph), UIControlStateNormal);
+     BOOL empty = [[self trimmedText] length] == 0;
+     _placeholder.hidden = _text.text.length > 0;
+@@ -530,7 +573,7 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     } else if (apple) {
+         NSString *name = plane ? @"send" : (_mode == ExteriaRecordRound ? @"video" : @"mic");
+         ExteriaAppleSendFill(_send, plane || _holding);
+-        ExteriaInputSetImage(_send, ExteriaAppleInputImage(name, symbol, 30, plane || _holding ? [UIColor whiteColor] : glyph), UIControlStateNormal);
++        ExteriaInputSetImage(_send, ExteriaAppleInputImage(name, symbol, 28, plane || _holding ? [UIColor whiteColor] : outerGlyph), UIControlStateNormal);
+     } else {
+         ExteriaInputSetImage(_send, ExteriaSymbolImage(symbol, !empty ? 18 : 20, [UIColor whiteColor]), UIControlStateNormal);
+     }
+@@ -731,12 +774,12 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+         UIEdgeInsets inset = [[_text valueForKey:@"textContainerInset"] UIEdgeInsetsValue];
+         insets = inset.top + inset.bottom;
+     }
+-    return MAX(FIELD_MIN, ceil(FIELD_MAX_LINES * _text.font.lineHeight + insets));
++    return MAX(ExteriaInputFieldMinimum(), ceil(FIELD_MAX_LINES * _text.font.lineHeight + insets));
+ }
+ 
+ - (CGFloat)preferredHeight {
+     if (!_writable || _actionTitle.length) return ExteriaInputIdleHeight();
+-    CGFloat height = MIN([self fieldMax], MAX(FIELD_MIN, [self textHeight] + 1));
++    CGFloat height = MIN([self fieldMax], MAX(ExteriaInputFieldMinimum(), [self textHeight] + 1));
+     return height + 2 * ExteriaInputVerticalMargin();
+ }
+ 
+@@ -756,12 +799,12 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     NSInteger choice = ExteriaThemeIsApple() ? 0 : ExteriaSendShapeStored();
+     ExteriaShape shape = choice == 2 ? (ExteriaShape)ExteriaAvatarShapeStored() : (choice == 1 ? ExteriaShapeRounded : ExteriaShapeCircle);
+     /* the rounded square of the avatars follows their corner; the button's own is the one the Material buttons have */
+-    ExteriaApplyShapeToLayer(_send.layer, shape, BUTTON, choice == 2 ? ExteriaAvatarCornerPercent() : 33);
++    ExteriaApplyShapeToLayer(_send.layer, shape, ExteriaThemeIsApple() ? APPLE_CONTROL : BUTTON, choice == 2 ? ExteriaAvatarCornerPercent() : 33);
+ }
+ 
+ - (void)updateTextHeight {
+     CGFloat height = [self textHeight];
+-    CGFloat want = MIN([self fieldMax], MAX(FIELD_MIN, height + 1));
++    CGFloat want = MIN([self fieldMax], MAX(ExteriaInputFieldMinimum(), height + 1));
+     BOOL overflows = height > [self fieldMax];
+     _text.scrollEnabled = overflows;
+     _text.bounces = overflows;
+@@ -823,6 +866,11 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     [_delegate inputBarDidTapAttach:self];
+ }
+ 
++- (void)giftTapped {
++    if ([self wantsGiftShortcut] && !_giftButton.hidden && [_delegate respondsToSelector:@selector(inputBarDidTapGift:)])
++        [_delegate inputBarDidTapGift:self];
++}
++
+ - (void)panelTapped {
+     [_delegate inputBarDidTapPanelButton:self];
+ }
+@@ -1150,27 +1198,42 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+         return;
+     }
+     /* the buttons stand on the bottom edge of the field, so a field taller than the panel it is in would put them below its edge, out of sight */
+-    CGFloat fieldHeight = MAX(FIELD_MIN, MIN(_fieldHeight, size.height - 2 * ExteriaInputVerticalMargin()));
+-    CGFloat sendWidth = BUTTON;
+-    CGFloat sendHeight = BUTTON;
++    BOOL apple = ExteriaThemeIsApple();
++    CGFloat minimum = ExteriaInputFieldMinimum(), vertical = ExteriaInputVerticalMargin();
++    CGFloat fieldHeight = MAX(minimum, MIN(_fieldHeight, size.height - 2 * vertical));
++    // Ordinary personal chats keep the controls in one centered floating row.
++    // Bot menus and send-as avatars retain their own compact spaces.
++    BOOL extras = !_menuPill.hidden || !_senderButton.hidden;
++    BOOL compact = apple && size.width < 360 && extras;
++    CGFloat outer = apple && size.width >= 360 && !extras ? 24 : MARGIN;
++    CGFloat gap = apple ? (compact ? 4 : 6) : MARGIN;
++    CGFloat sendWidth = apple ? (compact ? BUTTON : APPLE_CONTROL) : BUTTON;
++    CGFloat sendHeight = sendWidth;
+     /* a scaled button keeps its frame, so a transform in flight is set aside while the frame is set */
+     CGAffineTransform held = _send.transform;
+     _send.transform = CGAffineTransformIdentity;
+     CGFloat pixel = 1.0 / ExteriaScreenScale();
+-    _send.frame = CGRectMake(round((size.width - MARGIN - sendWidth) / pixel) * pixel, round((ExteriaInputVerticalMargin() + fieldHeight - sendHeight) / pixel) * pixel, sendWidth, sendHeight);
++    _send.frame = CGRectMake(round((size.width - outer - sendWidth) / pixel) * pixel, round((vertical + fieldHeight - sendHeight) / pixel) * pixel, sendWidth, sendHeight);
++    if (apple && fabs(_send.layer.cornerRadius - sendWidth / 2) > .5) {
++        _send.layer.cornerRadius = sendWidth / 2;
++        ExteriaAppleSendFill(_send, _sendShowsPlane || _holding);
++    }
+     _send.transform = held;
+-    BOOL apple = ExteriaThemeIsApple();
+-    CGFloat clipRoom = apple ? BUTTON + 4 : 0;
++    CGFloat clipRoom = apple ? sendWidth + gap : 0;
+     CGFloat pillWidth = _menuPill.hidden ? 0 : ceil([_menuTitle sizeWithFont:_menuPill.titleLabel.font].width) + 28;
+-    CGFloat senderRoom = _senderButton.hidden ? 0 : FIELD_MIN + MARGIN;
++    CGFloat senderSide = compact ? FIELD_MIN : minimum;
++    CGFloat senderRoom = _senderButton.hidden ? 0 : senderSide + gap;
+     /* the title of the menu of a bot has no length of its own, and a long one left the field a few points wide: the text view measured its words at that width as a column of letters and
+        the field grew to its full height, while the smiley and the clip lay past its edges, out of sight. the pill gives way, and its title is cut short */
+-    if (pillWidth) pillWidth = MIN(pillWidth, MAX(56, size.width - 4 * MARGIN - sendWidth - senderRoom - clipRoom - FIELD_MIN_WIDTH));
+-    CGFloat menuRoom = (pillWidth ? pillWidth + MARGIN : 0) + senderRoom;
+-    CGFloat fieldWidth = size.width - 3 * MARGIN - sendWidth - menuRoom - clipRoom;
+-    _senderButton.frame = CGRectMake(MARGIN, ExteriaInputVerticalMargin() + fieldHeight - FIELD_MIN, FIELD_MIN, FIELD_MIN);
+-    _menuPill.frame = CGRectMake(MARGIN + senderRoom, ExteriaInputVerticalMargin() + fieldHeight - FIELD_MIN, pillWidth, FIELD_MIN);
+-    _field.frame = CGRectMake(MARGIN + menuRoom + clipRoom, ExteriaInputVerticalMargin(), fieldWidth, fieldHeight);
++    CGFloat menuMinimum = apple ? 44 : 56;
++    CGFloat reserve = apple ? 132 : FIELD_MIN_WIDTH;
++    if (pillWidth) pillWidth = MIN(pillWidth, MAX(menuMinimum, size.width - 2 * outer - 2 * gap - sendWidth - senderRoom - clipRoom - reserve));
++    CGFloat menuRoom = (pillWidth ? pillWidth + gap : 0) + senderRoom;
++    CGFloat fieldWidth = MAX(0,size.width - 2 * outer - gap - sendWidth - menuRoom - clipRoom);
++    _senderButton.frame = CGRectMake(outer, vertical + fieldHeight - senderSide, senderSide, senderSide);
++    if (apple) _senderAvatar.frame = _senderButton.bounds;
++    _menuPill.frame = CGRectMake(outer + senderRoom, vertical + fieldHeight - minimum, pillWidth, minimum);
++    _field.frame = CGRectMake(outer + menuRoom + clipRoom, vertical, fieldWidth, fieldHeight);
+     _recording.frame = _field.frame;
+     _recording.layer.cornerRadius = _field.layer.cornerRadius;
+     _dot.frame = CGRectMake(14, (fieldHeight - 10) / 2, 10, 10);
+@@ -1180,12 +1243,18 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     _slide.frame = CGRectMake(112, 0, MAX(0, onceX - 116), fieldHeight);
+     CGFloat cancelX = MAX(112, onceX - 104);
+     _cancelLocked.frame = CGRectMake(cancelX, 0, MAX(0, onceX - cancelX - 4), fieldHeight);
+-    _field.layer.cornerRadius = MIN(fieldHeight / 2, FIELD_MIN / 2);
+-    /* the smiley stands at the left edge of the field and the clip at the right, with the text between them */
+-    CGFloat rightButton = fieldWidth - PANEL_BUTTON_WIDTH - 2;
+-    _panelButton.frame = CGRectMake(apple ? rightButton : 2, fieldHeight - FIELD_MIN, PANEL_BUTTON_WIDTH, FIELD_MIN);
+-    _attachButton.frame = apple ? CGRectMake(MARGIN + menuRoom, ExteriaInputVerticalMargin() + fieldHeight - BUTTON, BUTTON, BUTTON)
+-                               : CGRectMake(rightButton, fieldHeight - FIELD_MIN, PANEL_BUTTON_WIDTH, FIELD_MIN);
++    _field.layer.cornerRadius = MIN(fieldHeight / 2, minimum / 2);
++    /* Apple has separate clip/send buttons surrounding one text pill, with
++       the emoji button and eligible gift shortcut inside its trailing end. */
++    CGFloat panelWidth = apple ? APPLE_PANEL_WIDTH : PANEL_BUTTON_WIDTH;
++    CGFloat rightButton = MAX(0,fieldWidth - panelWidth - 2);
++    _panelButton.frame = CGRectMake(apple ? rightButton : 2, fieldHeight - minimum, panelWidth, minimum);
++    _attachButton.frame = apple ? CGRectMake(outer + menuRoom, vertical + fieldHeight - sendWidth, sendWidth, sendWidth)
++                               : CGRectMake(rightButton, fieldHeight - minimum, panelWidth, minimum);
++    if (apple && fabs(_attachButton.layer.cornerRadius - sendWidth / 2) > .5) {
++        _attachButton.layer.cornerRadius = sendWidth / 2;
++        ExteriaAppleSurfaceFill(_attachButton, ExteriaThemeIsDark() ? .84 : .90);
++    }
+     /* the images are assigned before the buttons have their first nonzero bounds */
+     if (fieldWidth > 0 && size.width > 0) {
+         [_attachButton setNeedsLayout];
+@@ -1195,17 +1264,25 @@ static NSString *const ExteriaRecordModeKey = @"ExteriaRecordMode";
+     }
+     /* a bot's keyboard button stands between the text and the clip */
+     CGFloat botRoom = _botButton.hidden ? 0 : PANEL_BUTTON_WIDTH;
+-    CGFloat attachRoom = apple || !_attachButton.hidden ? PANEL_BUTTON_WIDTH : 0;
+-    _botButton.frame = CGRectMake(fieldWidth - PANEL_BUTTON_WIDTH - attachRoom - 2, fieldHeight - FIELD_MIN, PANEL_BUTTON_WIDTH, FIELD_MIN);
++    CGFloat attachRoom = apple || !_attachButton.hidden ? panelWidth : 0;
++    CGFloat giftRoom = apple && [self wantsGiftShortcut] &&
++        fieldWidth >= 144 + botRoom ? APPLE_GIFT_WIDTH : 0;
++    if (_giftButton) {
++        _giftButton.hidden = giftRoom == 0;
++        _giftButton.frame = CGRectMake(MAX(0,rightButton-giftRoom), fieldHeight - minimum, giftRoom, minimum);
++    }
++    CGFloat botX = apple ? rightButton - giftRoom - PANEL_BUTTON_WIDTH :
++        fieldWidth - PANEL_BUTTON_WIDTH - attachRoom - 2;
++    _botButton.frame = CGRectMake(MAX(0,botX), fieldHeight - minimum, PANEL_BUTTON_WIDTH, minimum);
+     CGFloat oldTextWidth = _text.bounds.size.width;
+-    CGFloat textLeft = apple ? 4 : PANEL_BUTTON_WIDTH + 2;
+-    _text.frame = CGRectMake(textLeft, 0, MAX(0, fieldWidth - textLeft - attachRoom - 2 - botRoom), fieldHeight);
++    CGFloat textLeft = apple ? 7 : PANEL_BUTTON_WIDTH + 2;
++    _text.frame = CGRectMake(textLeft, 0, MAX(0, fieldWidth - textLeft - attachRoom - 2 - botRoom - giftRoom), fieldHeight);
+     if (_text.bounds.size.width > 0 && oldTextWidth != _text.bounds.size.width) {
+         /* a restored draft can be measured before the text view has its real width */
+         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(updateTextHeight) object:nil];
+         [self performSelector:@selector(updateTextHeight) withObject:nil afterDelay:0];
+     }
+-    _placeholder.frame = CGRectMake(_text.frame.origin.x + 8, (FIELD_MIN - 20) / 2 + (fieldHeight - FIELD_MIN), MAX(0, _text.frame.size.width - 16), 20);
++    _placeholder.frame = CGRectMake(_text.frame.origin.x + 8, (minimum - 20) / 2 + (fieldHeight - minimum), MAX(0, _text.frame.size.width - 16), 20);
+     /* ios 7 puts five points of padding in front of the first character, earlier systems eight */
+     if ([_text respondsToSelector:@selector(textContainer)]) _placeholder.frame = CGRectOffset(_placeholder.frame, -3, 0);
+ }
+diff --git a/app/features/chats/exteria_message_cell.h b/app/features/chats/exteria_message_cell.h
+index 448e9f4..b1b04e3 100644
+--- a/app/features/chats/exteria_message_cell.h
++++ b/app/features/chats/exteria_message_cell.h
+@@ -119,6 +119,8 @@
+ 
+ /* the item must already be laid out for the width of the table */
+ - (void)configureWithItem:(ExteriaChatItem *)item media:(ExteriaMediaCache *)media avatars:(ExteriaAvatarCache *)avatars;
++/* The default Apple Night bubble samples the visible viewport as rows scroll. */
++- (void)updateViewportBubbleGradientInTable:(UITableView *)table;
+ /* a chat that is selecting shows a circle on every message that can be picked and takes every tap on it for a pick; the incoming ones step
+    aside to make room for it. selected fills the circle */
+ - (void)setSelecting:(BOOL)selecting selected:(BOOL)selected animated:(BOOL)animated;
+diff --git a/app/features/chats/exteria_message_cell.m b/app/features/chats/exteria_message_cell.m
+index a92dc52..8e82c71 100644
+--- a/app/features/chats/exteria_message_cell.m
++++ b/app/features/chats/exteria_message_cell.m
+@@ -41,6 +41,7 @@
+ #import "exteria_blur.h"
+ #import "exteria_classic_bubble.h"
+ #import "exteria_telegram_bubble.h"
++#import "exteria_chat_palette.h"
+ #import "exteria_imported_theme.h"
+ #import "exteria_burn_effect.h"
+ #include "exteria_message_actions.h"
+@@ -50,6 +51,7 @@
+ static CGFloat ExteriaBubbleRadius(void) {
+     /* the picture of a classic bubble has the corners of that picture, not the radius the modern bubbles are set to, or a photo cut to the wrong curve shows its own corner
+        against the rim of the bubble */
++    if (ExteriaAppleNightChatPalette()) return MIN(16.0, (CGFloat)ExteriaChatBubbleRadius());
+     return ExteriaThemeIsClassic() ? EXTERIA_CLASSIC_BUBBLE_CORNER : (CGFloat)ExteriaChatBubbleRadius();
+ }
+ #define MEDIA_BUTTON 48.0
+@@ -123,6 +125,7 @@ static void ExteriaMirrorCorners(UIView *view, UIView *source) {
+     ExteriaChatItem *_item;
+     ExteriaBubbleLayer _layerKind;
+     CGFloat _tailWidth;
++    BOOL _usesViewportGradient;
+     NSString *_fileProgressText;
+     NSMutableDictionary *_richImages;
+ }
+@@ -131,6 +134,7 @@ static void ExteriaMirrorCorners(UIView *view, UIView *source) {
+ @property (nonatomic, readonly) NSMutableDictionary *richImages;
+ /* the room a classic bubble keeps beside itself for its tail, on the side the bubble leans to; zero without a tail */
+ @property (nonatomic, assign) CGFloat tailWidth;
++@property (nonatomic, assign) BOOL usesViewportGradient;
+ /* the part of the text that is selected, in the characters of the laid out string; no length when nothing is */
+ @property (nonatomic, assign) NSRange pickRange;
+ @property (nonatomic, assign) ExteriaBubbleLayer layerKind;
+@@ -145,6 +149,7 @@ static void ExteriaMirrorCorners(UIView *view, UIView *source) {
+ @synthesize item = _item;
+ @synthesize layerKind = _layerKind;
+ @synthesize tailWidth = _tailWidth;
++@synthesize usesViewportGradient = _usesViewportGradient;
+ @synthesize pickRange = _pickRange;
+ 
+ - (NSMutableDictionary *)richImages {
+@@ -236,9 +241,10 @@ static void ExteriaFillCapsule(CGContextRef context, CGRect rect, UIColor *color
+     if (message.state == ExteriaMessageStateSending) mark = ExteriaSendingImage(11, color);
+     else {
+         /* a read mark is lit: the accent control of an imported theme, else the full ink of the line, while a delivered one stays dimmer beside the time */
+-        UIColor *lit = ExteriaThemeIsClassic() ? nil : ExteriaImportedThemeColor("chat.message.outgoing.accentControl");
+-        UIColor *markColor = _item.read ? (lit ? lit : color) : [color colorWithAlphaComponent:0.6f];
+-        mark = ExteriaCheckImage(_item.read, _item.read && !ExteriaThemeIsClassic() ? 8.5 : 11, markColor);
++        BOOL night = ExteriaAppleNightChatPalette();
++        UIColor *lit = night ? [UIColor whiteColor] : (ExteriaThemeIsClassic() ? nil : ExteriaImportedThemeColor("chat.message.outgoing.accentControl"));
++        UIColor *markColor = _item.read ? (lit ? lit : color) : [color colorWithAlphaComponent:night ? 0.92f : 0.6f];
++        mark = ExteriaCheckImage(_item.read, _item.read && !ExteriaThemeIsClassic() && !night ? 8.5 : 11, markColor);
+     }
+     /* the slot fits the double check, a single one sits at its right edge */
+     CGFloat slot = 11 * 25.0 / 16.0;
+@@ -422,12 +428,13 @@ static void ExteriaDrawCallArrow(CGContextRef context, CGPoint origin, BOOL inco
+     }
+     if (ExteriaChatFlagGet(ExteriaChatFlagReplyBackground)) {
+         /* the plate of a quote in our own classic bubble carries more of the accent, so it does not fade into the bubble */
+-        [ExteriaMixedColor(bubbleColor, _item.replyColor, ExteriaThemeIsClassic() && _item.message.outgoing ? 0.42 : 0.3) setFill];
++        if (ExteriaAppleNightChatPalette()) [[UIColor colorWithWhite:1 alpha:_item.message.outgoing ? 0.10 : 0.06] setFill];
++        else [ExteriaMixedColor(bubbleColor, _item.replyColor, ExteriaThemeIsClassic() && _item.message.outgoing ? 0.42 : 0.3) setFill];
+         UIRectFill(frame);
+     }
+     CGContextRestoreGState(context);
+     /* the bar is a pill inset from the edge of the plate */
+-    [_item.replyColor setFill];
++    [(ExteriaAppleNightChatPalette() && _item.message.outgoing ? [UIColor whiteColor] : _item.replyColor) setFill];
+     [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(frame.origin.x + 6, frame.origin.y + 6, 3, MAX(0, frame.size.height - 12)) cornerRadius:1.5] fill];
+     CGPoint at = CGPointMake(frame.origin.x + 17, frame.origin.y + 6);
+     [_item.replyTitleLayout drawAtPoint:at];
+@@ -452,7 +459,7 @@ static void ExteriaDrawCallArrow(CGContextRef context, CGPoint origin, BOOL inco
+         /* the content is laid out from the bubble's own corner, so a bubble with its tail on the left slides over by the tail */
+         if (_tailWidth > 0 && !outgoing) CGContextTranslateCTM(context, _tailWidth, 0);
+     } else if (ExteriaThemeIsApple() || ExteriaChatBubbleStyleStored() == ExteriaChatBubbleTelegram) {
+-        ExteriaDrawTelegramBubble(context, self.bounds, outgoing, _item.joinsPrevious, _item.joinsNext, _tailWidth);
++        if (!_usesViewportGradient) ExteriaDrawTelegramBubble(context, self.bounds, outgoing, _item.joinsPrevious, _item.joinsNext, _tailWidth);
+         if (_tailWidth > 0 && !outgoing) CGContextTranslateCTM(context, _tailWidth, 0);
+     } else {
+         CGRect rect = self.bounds;
+@@ -792,6 +799,12 @@ static void ExteriaDrawPollMark(CGContextRef context, CGRect mark, UIColor *fill
+     BOOL _selected;
+     ExteriaChatItem *_item;
+     ExteriaBubbleView *_body;
++    /* Render the background independently of text, so scrolling does not rasterize the row again. */
++    UIView *_nightGradientPlate;
++    CAGradientLayer *_nightGradient;
++    CAShapeLayer *_nightGradientMask;
++    NSInteger _nightGradientTop, _nightGradientBottom;
++    NSInteger _nightGradientStart, _nightGradientEnd;
+     /* the bubble grows to the height a new reaction row gives it on its own clock, since the body is drawn at its bounds and a layer animation would stretch the text */
+     CADisplayLink *_growLink;
+     CFTimeInterval _growStart;
+@@ -1091,6 +1104,7 @@ static void ExteriaDrawPollMark(CGContextRef context, CGRect mark, UIColor *fill
+     [_sharingAccept release];
+     [_sharingDecline release];
+     [_item release];
++    [_nightGradientPlate release];
+     [_body release];
+     [_replyPreview release];
+     [_overlay release];
+@@ -1232,6 +1246,9 @@ static void ExteriaDrawPollMark(CGContextRef context, CGRect mark, UIColor *fill
+ 
+ - (void)prepareForReuse {
+     [super prepareForReuse];
++    _nightGradientPlate.hidden = YES;
++    _body.usesViewportGradient = NO;
++    _nightGradientTop = _nightGradientBottom = _nightGradientStart = _nightGradientEnd = -1;
+     [self clearSpoilerDust];
+     _spoilerCover.hidden = YES;
+     /* a menu can still be showing the snapshot of the previous row */
+@@ -1748,12 +1765,103 @@ static CGFloat ExteriaPictureSide(ExteriaChatItem *item) {
+     return _body.frame.size.height;
+ }
+ 
++/* A bounded cache of 257 palette steps shared by all visible cells. No per-scroll
++   image allocation and no new animation clock. Core Animation only updates two colors. */
++static UIColor *ExteriaNightGradientColor(unsigned step) {
++    static NSMutableDictionary *colors;
++    if (!colors) colors = [[NSMutableDictionary alloc] init];
++    NSNumber *key = [NSNumber numberWithUnsignedInt:step];
++    UIColor *color = [colors objectForKey:key];
++    if (!color) {
++        color = ExteriaColorOfRGB(exteria_night_gradient_rgb(step));
++        [colors setObject:color forKey:key];
++    }
++    return color;
++}
++
++- (UITableView *)nightGradientTable {
++    for (UIView *ancestor = self.superview; ancestor; ancestor = ancestor.superview) {
++        if ([ancestor isKindOfClass:[UITableView class]]) return (UITableView *)ancestor;
++    }
++    return nil;
++}
++
++- (void)updateViewportBubbleGradientInTable:(UITableView *)table {
++    if (!_nightGradientPlate || _nightGradientPlate.hidden || !_body.usesViewportGradient) return;
++    unsigned upper = EXTERIA_CHAT_NIGHT_STEPS / 2, lower = upper;
++    unsigned start = 0, end = EXTERIA_CHAT_NIGHT_STEPS;
++    if (table && [self isDescendantOfView:table]) {
++        /* contentInset covers the floating header and composer. The converted cell
++           rect and the scroll view bounds are in the same content coordinate space. */
++        CGRect viewport = table.bounds;
++        UIEdgeInsets inset = table.contentInset;
++        CGFloat top = CGRectGetMinY(viewport) + MAX(0, inset.top);
++        CGFloat height = MAX(1, viewport.size.height - MAX(0, inset.top) - MAX(0, inset.bottom));
++        CGRect bubble = [_nightGradientPlate convertRect:_nightGradientPlate.bounds toView:table];
++        upper = exteria_night_gradient_step(CGRectGetMinY(bubble), top, height);
++        lower = exteria_night_gradient_step(CGRectGetMaxY(bubble), top, height);
++        /* Tall and partly clipped bubbles retain the same on-screen gradient.
++           Quantize the visible endpoints inside the layer, not only its colors. */
++        start = exteria_night_gradient_step(top, CGRectGetMinY(bubble), bubble.size.height);
++        end = exteria_night_gradient_step(top + height, CGRectGetMinY(bubble), bubble.size.height);
++        if (end <= start) { start = 0; end = EXTERIA_CHAT_NIGHT_STEPS; }
++    }
++    if (_nightGradientTop == (NSInteger)upper && _nightGradientBottom == (NSInteger)lower &&
++        _nightGradientStart == (NSInteger)start && _nightGradientEnd == (NSInteger)end) return;
++    _nightGradientTop = upper; _nightGradientBottom = lower;
++    _nightGradientStart = start; _nightGradientEnd = end;
++    [CATransaction begin];
++    [CATransaction setDisableActions:YES];
++    _nightGradient.colors = @[(id)ExteriaNightGradientColor(upper).CGColor, (id)ExteriaNightGradientColor(lower).CGColor];
++    _nightGradient.startPoint = CGPointMake(0.5, start / (CGFloat)EXTERIA_CHAT_NIGHT_STEPS);
++    _nightGradient.endPoint = CGPointMake(0.5, end / (CGFloat)EXTERIA_CHAT_NIGHT_STEPS);
++    [CATransaction commit];
++}
++
++- (void)updateNightBubbleShape {
++    BOOL enabled = ExteriaAppleNightChatPalette() && _item.kind == ExteriaChatItemBubble &&
++                   _item.message.outgoing && !_item.bare && !CGRectIsEmpty(_body.frame);
++    if (_body.usesViewportGradient != enabled) {
++        _body.usesViewportGradient = enabled;
++        [_body setNeedsDisplay];
++    }
++    if (!enabled) { _nightGradientPlate.hidden = YES; return; }
++    if (!_nightGradientPlate) {
++        _nightGradientPlate = [[UIView alloc] initWithFrame:CGRectZero];
++        _nightGradientPlate.userInteractionEnabled = NO;
++        _nightGradientPlate.opaque = NO;
++        _nightGradientPlate.backgroundColor = [UIColor clearColor];
++        _nightGradient = [CAGradientLayer layer];
++        _nightGradient.startPoint = CGPointMake(0.5, 0);
++        _nightGradient.endPoint = CGPointMake(0.5, 1);
++        _nightGradientMask = [CAShapeLayer layer];
++        _nightGradientMask.fillColor = [UIColor blackColor].CGColor;
++        _nightGradient.mask = _nightGradientMask;
++        [_nightGradientPlate.layer addSublayer:_nightGradient];
++        [self.contentView insertSubview:_nightGradientPlate belowSubview:_body];
++        _nightGradientTop = _nightGradientBottom = _nightGradientStart = _nightGradientEnd = -1;
++    }
++    _nightGradientPlate.hidden = NO;
++    _nightGradientPlate.frame = _body.frame;
++    CGRect rect = _nightGradientPlate.bounds;
++    CGPathRef path = ExteriaCreateNightChatBubblePath(rect, YES, _item.joinsPrevious, _item.joinsNext, _body.tailWidth);
++    [CATransaction begin];
++    [CATransaction setDisableActions:YES];
++    _nightGradient.frame = rect;
++    _nightGradientMask.frame = rect;
++    _nightGradientMask.path = path;
++    [CATransaction commit];
++    if (path) CGPathRelease(path);
++    [self updateViewportBubbleGradientInTable:[self nightGradientTable]];
++}
++
+ - (void)setBodyHeight:(CGFloat)height {
+     CGRect frame = _body.frame, bounds = _body.bounds;
+     frame.size.height = height;
+     bounds.size.height = height;
+     _body.frame = frame;
+     _body.bounds = bounds;
++    [self updateNightBubbleShape];
+     [_body setNeedsDisplay];
+ }
+ 
+@@ -1813,6 +1921,7 @@ static CGFloat ExteriaPictureSide(ExteriaChatItem *item) {
+     /* a kept message the other side deleted is faded, if the person likes it so */
+     self.contentView.alpha = item.message.deletedLocally && ExteriaChatFlagGet(ExteriaChatFlagAyuTranslucent) ? 0.75f : 1.0f;
+     _body.alpha = 1;
++    _nightGradientPlate.alpha = 1;
+     [_flash.layer removeAllAnimations];
+     _flash.alpha = 0;
+     [_media release];
+@@ -1847,6 +1956,7 @@ static CGFloat ExteriaPictureSide(ExteriaChatItem *item) {
+     if (!item.message.outgoing) bodyFrame.origin.x -= tail;
+     _body.frame = bodyFrame;
+     _body.bounds = CGRectMake(bodyFrame.origin.x - bubble.origin.x + (!item.message.outgoing ? tail : 0), 0, bodyFrame.size.width, bodyFrame.size.height);
++    [self updateNightBubbleShape];
+     [_body setNeedsDisplay];
+     [self updateSpoilerDust];
+     _picture.hidden = YES;
+@@ -2180,7 +2290,7 @@ static CGRect ExteriaAlbumRingFrame(CGRect tile) {
+         return;
+     }
+     CGRect card = [self.contentView convertRect:CGRectInset(_item.fileFrame, -6, -4) fromView:_body];
+-    [UIView animateWithDuration:0.8 delay:0.1 options:UIViewAnimationOptionCurveEaseIn animations:^{ _body.alpha = 0.25f; } completion:nil];
++    [UIView animateWithDuration:0.8 delay:0.1 options:UIViewAnimationOptionCurveEaseIn animations:^{ _body.alpha = 0.25f; _nightGradientPlate.alpha = 0.25f; } completion:nil];
+     [ExteriaBurnEffect burnRect:card inView:self.contentView duration:0.9 completion:completion];
+ }
+ 
+diff --git a/app/features/chats/exteria_reactions_view.m b/app/features/chats/exteria_reactions_view.m
+index b7260ce..fcec92f 100644
+--- a/app/features/chats/exteria_reactions_view.m
++++ b/app/features/chats/exteria_reactions_view.m
+@@ -119,6 +119,10 @@ CGFloat ExteriaReactionsMetrics(NSArray *reactions, CGFloat width, BOOL counts,
+ /* the look of a chip over a bubble: our bubble is the accent color */
+ - (UIColor *)chipColorChosen:(BOOL)chosen {
+     if (!_inBubble) return chosen ? ExteriaColorAccent() : ExteriaColorCard();
++    if (ExteriaAppleNightChatPalette()) {
++        if (_outgoing) return chosen ? ExteriaColorOfRGB(0xEFE8FF) : [UIColor colorWithWhite:0 alpha:0.14];
++        return chosen ? ExteriaColorOfRGB(0xA99AF4) : ExteriaColorOfRGB(0x373143);
++    }
+     UIColor *imported = ExteriaImportedThemeColor(_outgoing ? (chosen ? "chat.message.outgoing.bubble.withWp.reactionActiveBg" : "chat.message.outgoing.bubble.withWp.reactionInactiveBg")
+                                                         : (chosen ? "chat.message.incoming.bubble.withWp.reactionActiveBg" : "chat.message.incoming.bubble.withWp.reactionInactiveBg"));
+     if (imported) return imported;
+@@ -128,6 +132,10 @@ CGFloat ExteriaReactionsMetrics(NSArray *reactions, CGFloat width, BOOL counts,
+ 
+ - (UIColor *)chipTextColorChosen:(BOOL)chosen {
+     if (!_inBubble) return chosen ? [UIColor whiteColor] : ExteriaColorTitle();
++    if (ExteriaAppleNightChatPalette()) {
++        if (_outgoing) return chosen ? ExteriaColorOfRGB(0x49306D) : ExteriaColorOfRGB(0xF5F0FF);
++        return chosen ? ExteriaColorOfRGB(0x251939) : ExteriaColorOfRGB(0xDBD0F8);
++    }
+     UIColor *imported = ExteriaImportedThemeColor(_outgoing ? (chosen ? "chat.message.outgoing.bubble.withWp.reactionActiveFg" : "chat.message.outgoing.bubble.withWp.reactionInactiveFg")
+                                                         : (chosen ? "chat.message.incoming.bubble.withWp.reactionActiveFg" : "chat.message.incoming.bubble.withWp.reactionInactiveFg"));
+     if (imported && CGColorGetAlpha(imported.CGColor) > 0) return imported;
+diff --git a/app/ui/shared/exteria_chat_palette.h b/app/ui/shared/exteria_chat_palette.h
+new file mode 100644
+index 0000000..b9c0121
+--- /dev/null
++++ b/app/ui/shared/exteria_chat_palette.h
+@@ -0,0 +1,33 @@
++#ifndef EXTERIA_CHAT_PALETTE_H
++#define EXTERIA_CHAT_PALETTE_H
++
++/* Default Apple Night: the upper and lower viewport share a single gradient.
++   Keep this geometry independent of UIKit so it can be exercised on a host. */
++#define EXTERIA_CHAT_NIGHT_STEPS 256
++#define EXTERIA_CHAT_NIGHT_OUT_TOP 0x703EB0u
++#define EXTERIA_CHAT_NIGHT_OUT_BOTTOM 0x3456BBu
++#define EXTERIA_CHAT_NIGHT_OUT_MIDDLE 0x524AB6u
++#define EXTERIA_CHAT_NIGHT_IN 0x282330u
++#define EXTERIA_CHAT_NIGHT_OUT_META 0xEEE9FFu
++#define EXTERIA_CHAT_NIGHT_IN_META 0xB8B0C6u
++
++static inline unsigned exteria_night_gradient_step(double y, double top, double height) {
++    if (!(height > 0)) return 0;
++    double t = (y - top) / height;
++    if (!(t > 0)) return 0;
++    if (t >= 1) return EXTERIA_CHAT_NIGHT_STEPS;
++    return (unsigned)(t * EXTERIA_CHAT_NIGHT_STEPS + 0.5);
++}
++static inline unsigned exteria_night_gradient_rgb(unsigned step) {
++    if (step > EXTERIA_CHAT_NIGHT_STEPS) step = EXTERIA_CHAT_NIGHT_STEPS;
++    unsigned out = 0;
++    for (unsigned shift = 0; shift <= 16; shift += 8) {
++        unsigned a = (EXTERIA_CHAT_NIGHT_OUT_TOP >> shift) & 255u;
++        unsigned b = (EXTERIA_CHAT_NIGHT_OUT_BOTTOM >> shift) & 255u;
++        unsigned v = (a * (EXTERIA_CHAT_NIGHT_STEPS - step) + b * step +
++                      EXTERIA_CHAT_NIGHT_STEPS / 2) / EXTERIA_CHAT_NIGHT_STEPS;
++        out |= v << shift;
++    }
++    return out;
++}
++#endif
+diff --git a/app/ui/shared/exteria_telegram_bubble.h b/app/ui/shared/exteria_telegram_bubble.h
+index 67f8e74..e4b11a3 100644
+--- a/app/ui/shared/exteria_telegram_bubble.h
++++ b/app/ui/shared/exteria_telegram_bubble.h
+@@ -2,5 +2,9 @@
+ 
+ #define EXTERIA_TELEGRAM_BUBBLE_TAIL 6.0
+ 
++/* Caller owns the shared silhouette for a flat fill or viewport gradient mask. */
++CGPathRef ExteriaCreateNightChatBubblePath(CGRect rect, BOOL outgoing,
++                                         BOOL joinsPrevious, BOOL joinsNext, CGFloat tail);
++
+ void ExteriaDrawTelegramBubble(CGContextRef context, CGRect rect, BOOL outgoing,
+                                BOOL joinsPrevious, BOOL joinsNext, CGFloat tail);
+diff --git a/app/ui/shared/exteria_telegram_bubble.m b/app/ui/shared/exteria_telegram_bubble.m
+index 623d582..891bac5 100644
+--- a/app/ui/shared/exteria_telegram_bubble.m
++++ b/app/ui/shared/exteria_telegram_bubble.m
+@@ -50,10 +50,45 @@ static UIImage *ExteriaAppleBubble(BOOL outgoing, BOOL joinsPrevious, BOOL joins
+     return image;
+ }
+ 
++CGPathRef ExteriaCreateNightChatBubblePath(CGRect rect, BOOL outgoing,
++                                             BOOL joinsPrevious, BOOL joinsNext, CGFloat tail) {
++    CGFloat width = rect.size.width - tail, height = rect.size.height;
++    if (width <= 0 || height <= 0) return NULL;
++    CGFloat radius = MIN(16.0, MIN((CGFloat)ExteriaChatBubbleRadius(), MIN(width, height) / 2));
++    CGFloat top = joinsPrevious ? MIN(5, radius) : radius;
++    CGFloat bottom = joinsNext ? MIN(5, radius) : radius;
++    CGAffineTransform t = CGAffineTransformMake(outgoing ? 1 : -1, 0, 0, 1,
++        outgoing ? CGRectGetMinX(rect) : CGRectGetMaxX(rect), CGRectGetMinY(rect));
++    CGMutablePathRef path = CGPathCreateMutable();
++    CGPathMoveToPoint(path, &t, radius, 0);
++    CGPathAddArcToPoint(path, &t, width, 0, width, top, top);
++    if (tail > 0) {
++        CGFloat rise = MIN(10, height / 2);
++        CGPathAddLineToPoint(path, &t, width, height - rise);
++        CGPathAddCurveToPoint(path, &t, width, height - rise * 0.45, width + tail * 0.35, height - 2,
++                             width + tail, height - 1);
++        CGPathAddQuadCurveToPoint(path, &t, width + tail * 0.55, height, width - MIN(radius, 4), height);
++    } else CGPathAddArcToPoint(path, &t, width, height, width - bottom, height, bottom);
++    CGPathAddArcToPoint(path, &t, 0, height, 0, height - radius, radius);
++    CGPathAddArcToPoint(path, &t, 0, 0, radius, 0, radius);
++    CGPathCloseSubpath(path);
++    return path;
++}
++
+ void ExteriaDrawTelegramBubble(CGContextRef context, CGRect rect, BOOL outgoing,
+                                BOOL joinsPrevious, BOOL joinsNext, CGFloat tail) {
+     CGFloat width = rect.size.width - tail, height = rect.size.height;
+     if (width <= 0 || height <= 0) return;
++    if (ExteriaAppleNightChatPalette()) {
++        CGPathRef path = ExteriaCreateNightChatBubblePath(rect, outgoing, joinsPrevious, joinsNext, tail);
++        if (path) {
++            CGContextAddPath(context, path);
++            [(outgoing ? ExteriaColorBubbleOut() : ExteriaColorBubbleIn()) setFill];
++            CGContextFillPath(context);
++            CGPathRelease(path);
++        }
++        return;
++    }
+     if (ExteriaThemeIsApple()) {
+         UIImage *image = ExteriaAppleBubble(outgoing, joinsPrevious, joinsNext, tail > 0);
+         UIGraphicsPushContext(context);
+diff --git a/app/ui/shared/exteria_theme.h b/app/ui/shared/exteria_theme.h
+index d6b29ef..ae9b051 100644
+--- a/app/ui/shared/exteria_theme.h
++++ b/app/ui/shared/exteria_theme.h
+@@ -59,6 +59,8 @@ UIColor *ExteriaColorCard(void);
+ UIColor *ExteriaColorBar(void);
+ UIColor *ExteriaColorHairline(void);
+ UIColor *ExteriaAppleCustomAccent(void);
++/* The default Apple Night chat palette only. A personal accent and every other theme keep their existing colors. */
++BOOL ExteriaAppleNightChatPalette(void);
+ UIColor *ExteriaColorAccent(void);
+ UIColor *ExteriaMaterialOnPrimary(void);
+ UIColor *ExteriaMaterialPrimaryContainer(void);
+diff --git a/app/ui/shared/exteria_theme.m b/app/ui/shared/exteria_theme.m
+index cb6ead5..09c4501 100644
+--- a/app/ui/shared/exteria_theme.m
++++ b/app/ui/shared/exteria_theme.m
+@@ -1,4 +1,5 @@
+ #import "exteria_theme.h"
++#import "exteria_chat_palette.h"
+ 
+ #import <objc/message.h>
+ 
+@@ -364,8 +365,12 @@ UIColor *ExteriaColorMuted(void) { if (ExteriaThemeIsOLED()) return ExteriaRGB(1
+    accent either, or a green accent made reset and delete buttons green-opposite */
+ UIColor *ExteriaColorBadgeRed(void) { UIColor *color = !ExteriaClassic ? ExteriaImportedThemeColor("list.destructive") : nil; return color ? color : [UIColor colorWithRed:230 / 255.0 green:62 / 255.0 blue:72 / 255.0 alpha:1]; }
+ UIColor *ExteriaColorQrPaper(void) { return ExteriaRGB(244, 236, 251); }
+-UIColor *ExteriaColorBubbleOut(void) { if (ExteriaThemeIsOLED()) return ExteriaAccentRGB(78, 43, 122); if (!ExteriaClassic) { UIColor *color = ExteriaImportedThemeColor("chat.message.outgoing.bubble.withWp.bg"); if (color) return color; } if (ExteriaClassic) return ExteriaDark ? ExteriaSurfaceRGB(65, 51, 84) : ExteriaSurfaceRGB(235, 225, 249); return ExteriaDark ? ExteriaAccentRGB(124, 70, 196) : ExteriaAccentRGB(139, 80, 214); }
++BOOL ExteriaAppleNightChatPalette(void) {
++    return ExteriaApple && ExteriaDark && !ExteriaClassic && !ExteriaCustomTint;
++}
++UIColor *ExteriaColorBubbleOut(void) { if (ExteriaAppleNightChatPalette()) return ExteriaColorOfRGB(EXTERIA_CHAT_NIGHT_OUT_MIDDLE); if (ExteriaThemeIsOLED()) return ExteriaAccentRGB(78, 43, 122); if (!ExteriaClassic) { UIColor *color = ExteriaImportedThemeColor("chat.message.outgoing.bubble.withWp.bg"); if (color) return color; } if (ExteriaClassic) return ExteriaDark ? ExteriaSurfaceRGB(65, 51, 84) : ExteriaSurfaceRGB(235, 225, 249); return ExteriaDark ? ExteriaAccentRGB(124, 70, 196) : ExteriaAccentRGB(139, 80, 214); }
+ UIColor *ExteriaColorBubbleIn(void) {
++    if (ExteriaAppleNightChatPalette()) return ExteriaColorOfRGB(EXTERIA_CHAT_NIGHT_IN);
+     if (ExteriaThemeIsApple() && ExteriaDark) return ExteriaSurface(0.17, 0.135, 0.205, 0.93);
+     if (ExteriaThemeIsOLED()) return ExteriaSurfaceRGB(32, 32, 32);
+     if (!ExteriaClassic) {
+@@ -416,6 +421,7 @@ UIColor *ExteriaColorBubbleLinkText(BOOL outgoing) {
+ }
+ 
+ UIColor *ExteriaColorBubbleMeta(BOOL outgoing) {
++    if (ExteriaAppleNightChatPalette()) return ExteriaColorOfRGB(outgoing ? EXTERIA_CHAT_NIGHT_OUT_META : EXTERIA_CHAT_NIGHT_IN_META);
+     if (!ExteriaClassic) { UIColor *color = ExteriaImportedThemeColor(outgoing ? "chat.message.outgoing.secondaryText" : "chat.message.incoming.secondaryText"); if (color) return color; }
+     return outgoing && !ExteriaClassic ? [UIColor colorWithWhite:1 alpha:0.78] : ExteriaColorSecondary();
+ }
+diff --git a/app/ui/shared/exteria_wallpaper.m b/app/ui/shared/exteria_wallpaper.m
+index ac6ed32..7734315 100644
+--- a/app/ui/shared/exteria_wallpaper.m
++++ b/app/ui/shared/exteria_wallpaper.m
+@@ -709,6 +709,30 @@ static UIImage *ExteriaAppleWallpaperImage(BOOL dark, BOOL shifted) {
+                                     : (shifted ? @"apple-wallpaper-day-shift.jpg" : @"apple-wallpaper-day.jpg")];
+ }
+ 
++/* Build the bundled doodle mask over a nearly black neutral canvas only once
++   for the built-in Apple Night background. Explicit wallpapers still override it. */
++static UIImage *ExteriaAppleNightPattern(void) {
++    static NSCache *cache;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{ cache = [[NSCache alloc] init]; cache.countLimit = 1; });
++    UIImage *image = [cache objectForKey:@"night"];
++    if (image) return image;
++    UIImage *pattern = ExteriaPatternInColor([UIColor whiteColor]);
++    if (!pattern || pattern.size.width <= 0 || pattern.size.height <= 0) return nil;
++    UIGraphicsBeginImageContextWithOptions(pattern.size, YES, 1);
++    CGRect rect = CGRectMake(0, 0, pattern.size.width, pattern.size.height);
++    CGContextRef context = UIGraphicsGetCurrentContext();
++    if (context) {
++        CGFloat colors[] = {0.026, 0.019, 0.034, 1, 0.013, 0.018, 0.030, 1};
++        ExteriaFillGradient(context, CGPointZero, CGPointMake(0, rect.size.height), colors, 2);
++        [pattern drawInRect:rect blendMode:kCGBlendModeNormal alpha:0.12];
++        image = UIGraphicsGetImageFromCurrentImageContext();
++        if (image) [cache setObject:image forKey:@"night"];
++    }
++    UIGraphicsEndImageContext();
++    return image;
++}
++
+ void ExteriaApplyAppleWallpaper(UIImageView *view, BOOL dark) {
+     view.backgroundColor = dark ? [UIColor blackColor] : [UIColor whiteColor];
+     view.image = dark ? nil : ExteriaAppleWallpaperImage(NO, NO);
+@@ -730,6 +754,7 @@ void ExteriaAnimateAppleWallpaper(UIImageView *view, BOOL dark) {
+ void ExteriaApplyWallpaperStyle(UIImageView *view, BOOL classic, BOOL dark) {
+     if (!classic && ExteriaThemeIsApple() && ExteriaImportedThemeColor("chat.defaultWallpaper")) {
+         ExteriaApplyAppleWallpaper(view, dark);
++        if (dark) view.image = ExteriaAppleNightPattern();
+         return;
+     }
+     uint32_t values[4] = {0};
+diff --git a/tests/python/test_chat_reference_chrome_source.py b/tests/python/test_chat_reference_chrome_source.py
+new file mode 100644
+index 0000000..128ec6a
+--- /dev/null
++++ b/tests/python/test_chat_reference_chrome_source.py
+@@ -0,0 +1,102 @@
++"""Source and modeled geometry checks for the Apple chat's genuine chrome."""
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++CHAT = (ROOT / "app/features/chats/exteria_chat_controller.m").read_text(encoding="utf-8")
++INPUT = (ROOT / "app/features/chats/exteria_input_bar.m").read_text(encoding="utf-8")
++HEADER = (ROOT / "app/features/chats/exteria_input_bar.h").read_text(encoding="utf-8")
++
++def span(src, begin, end):
++    i = src.index(begin)
++    return src[i:src.index(end, i + len(begin))]
++
++class ChatReferenceChrome(unittest.TestCase):
++    def test_header_keeps_real_title_photo_status_and_navigation(self):
++        status = span(CHAT,"- (NSString *)statusLine {","- (void)typingChanged:")
++        self.assertIn("ExteriaLastSeenText(_dialog.presence, _dialog.seen)",status)
++        self.assertIn("!_session.connected",status)
++        self.assertIn("_title.text = ExteriaNameWithBadges(_dialog.title",CHAT)
++        self.assertIn("[_avatar setPhoto:_dialog.saved || _dialog.replies ? nil : _dialog.photo cache:_avatars]",CHAT)
++        self.assertIn("@selector(goBack)",CHAT)
++        self.assertIn("@selector(showChatMenu)",CHAT)
++        self.assertIn("@selector(chatTitleTapped:)",CHAT)
++
++    def test_floating_header_blur_and_noninteractive_gaps(self):
++        self.assertIn("return hit == self ? nil : hit;",CHAT)
++        self.assertIn("reduce ? nil : ExteriaSystemBlur(ExteriaThemeIsDark())",CHAT)
++        self.assertIn("UIAccessibilityIsReduceTransparencyEnabled()",CHAT)
++        self.assertIn("_statusFade.layer.mask = fade;",CHAT)
++        self.assertIn("ExteriaAppleChromeSurface(_titleSurface, 22)",CHAT)
++        self.assertIn("titleFrame.size.height = 44;",CHAT)
++        self.assertIn("MAX(titleText,statusText)",CHAT)
++        self.assertIn("ExteriaLabelFitToWidth(_backBadge,9)",CHAT)
++
++    def test_shortcut_never_automatically_sends_or_routes_to_local_mode(self):
++        eligible = span(CHAT,"- (BOOL)canOpenComposerGift {","- (void)celebrateGift")
++        self.assertIn("[self canReceiveGift]",eligible)
++        self.assertIn("!ExteriaFakeGiftsEnabled(_session)",eligible)
++        self.assertIn("!_dialog.deleted",eligible)
++        tap = span(CHAT,"- (void)inputBarDidTapGift:","- (void)inputBarDidTapAttach:")
++        self.assertIn("!_input.writable",tap)
++        self.assertIn("![self canOpenComposerGift]",tap)
++        self.assertIn("[self openRealGiftCatalog]",tap)
++        self.assertNotIn("sendGift",tap)
++        gift = span(INPUT,"- (BOOL)wantsGiftShortcut {","- (void)applyVisibility")
++        for token in ("_giftAvailable","_writable","!_holding","!_lockedRecording","![self trimmedText].length"):
++            self.assertIn(token,gift)
++        self.assertIn("inputBarDidTapGift:",HEADER)
++        self.assertIn("_attachButton.layer.cornerRadius = sendWidth / 2",INPUT)
++
++    def test_composer_preserves_existing_controls_and_recording(self):
++        self.assertIn("ExteriaAppleChromeSurface(_field, APPLE_FIELD_MIN / 2)",INPUT)
++        self.assertIn("@selector(attachTapped)",INPUT)
++        self.assertIn("@selector(panelTapped)",INPUT)
++        self.assertIn("@selector(sendTapped)",INPUT)
++        self.assertIn("[_send addGestureRecognizer:_hold]",INPUT)
++        self.assertIn("_menuPill.hidden",INPUT)
++        self.assertIn("_senderButton.hidden",INPUT)
++        self.assertIn("fieldWidth >= 144 + botRoom",INPUT)
++        self.assertIn("sendWidth = apple ? (compact ? BUTTON : APPLE_CONTROL) : BUTTON",INPUT)
++        self.assertIn("ExteriaAppleChromeSurface(_toEnd, 22)",CHAT)
++        self.assertIn("_toEnd.frame = CGRectMake(edge - endInset - 44",CHAT)
++
++    def test_layout_model_compact_and_reference_widths(self):
++        # same formulas as our UIKit presentation, without device rasterization.
++        for width in range(320,1025):
++            for badge in (0,18,39,64,1000):
++                side=16 if width>=350 else 8
++                badge=min(badge,max(18,min(64,width*.18)))
++                back=40+badge if badge else 44
++                leading=side+back+10; trailing=side+54
++                for measured in (85,150,192,300):
++                    desired=min(300,max(152,measured+24))
++                    title=min(desired,width-leading-trailing)
++                    x=max(leading,min((width-title)/2,width-trailing-title))
++                    self.assertGreater(title,0)
++                    self.assertGreaterEqual(x,side+back+10)
++                    self.assertLessEqual(x+title,width-side-54)
++            for menu,sender,bot in [(False,False,False),(True,False,True),(False,True,False),(True,True,True)]:
++                extras=menu or sender; compact=width<360 and extras
++                outer=24 if width>=360 and not extras else 8
++                gap=4 if compact else 6
++                control=36 if compact else 40
++                clip=control+gap
++                sender_room=(36 if compact else 40)+gap if sender else 0
++                pill=min(150,max(44,width-2*outer-2*gap-control-sender_room-clip-132)) if menu else 0
++                room=(pill+gap if pill else 0)+sender_room
++                field_x=outer+room+clip
++                field_w=max(0,width-2*outer-gap-control-room-clip)
++                gift=34 if field_w>=144+(36 if bot else 0) else 0
++                text_width=field_w-7-34-2-(36 if bot else 0)-gift
++                self.assertGreaterEqual(text_width,40)
++                self.assertAlmostEqual(field_x+field_w+gap,width-outer-control)
++                self.assertGreaterEqual(field_x,outer+control+gap)
++
++    def test_viewport_gradient_updates_only_visible_rows(self):
++        update=span(CHAT,"- (void)refreshViewportBubbleGradients {","- (void)scrollViewDidScroll:")
++        self.assertIn("!ExteriaThemeIsApple() || !ExteriaThemeIsDark()",update)
++        self.assertIn("_table.visibleCells",update)
++        self.assertIn("updateViewportBubbleGradientInTable:_table",update)
++        scroll=span(CHAT,"- (void)scrollViewDidScroll:","/* a scroll reports")
++        self.assertLess(scroll.index("refreshViewportBubbleGradients"),scroll.index("if (_updatingItems"))
+diff --git a/tests/python/test_v18_chat_palette_source.py b/tests/python/test_v18_chat_palette_source.py
+new file mode 100644
+index 0000000..e0040ea
+--- /dev/null
++++ b/tests/python/test_v18_chat_palette_source.py
+@@ -0,0 +1,85 @@
++import re
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++
++def read(path):
++    return (ROOT / path).read_text(encoding="utf-8")
++
++class V18ChatPalette(unittest.TestCase):
++    def setUp(self):
++        self.theme = read("app/ui/shared/exteria_theme.m")
++        self.palette = read("app/ui/shared/exteria_chat_palette.h")
++        self.cell = read("app/features/chats/exteria_message_cell.m")
++        self.wallpaper = read("app/ui/shared/exteria_wallpaper.m")
++        self.bubble = read("app/ui/shared/exteria_telegram_bubble.m")
++        self.reactions = read("app/features/chats/exteria_reactions_view.m")
++
++    def color(self, name):
++        return int(re.search(r"#define EXTERIA_CHAT_NIGHT_" + name + r" 0x([0-9A-F]+)u", self.palette).group(1), 16)
++
++    def lum(self, rgb):
++        vals = [(rgb >> s & 255) / 255 for s in (16, 8, 0)]
++        vals = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in vals]
++        return sum(v * f for v, f in zip(vals, (.2126, .7152, .0722)))
++
++    def contrast(self, a, b):
++        hi, lo = sorted((self.lum(a), self.lum(b)), reverse=True)
++        return (hi + .05) / (lo + .05)
++
++    def test_palette_text_contrast(self):
++        top, bottom = self.color("OUT_TOP"), self.color("OUT_BOTTOM")
++        for n in range(257):
++            colors = [((top >> s & 255) * (256 - n) + (bottom >> s & 255) * n + 128) // 256 for s in (16, 8, 0)]
++            rgb = sum(v << s for v, s in zip(colors, (16, 8, 0)))
++            self.assertGreaterEqual(self.contrast(0xFFFFFF, rgb), 4.5)
++            self.assertGreaterEqual(self.contrast(self.color("OUT_META"), rgb), 4.5)
++        self.assertGreaterEqual(self.contrast(self.color("IN_META"), self.color("IN")), 4.5)
++
++    def test_palette_scope(self):
++        self.assertIn("return ExteriaApple && ExteriaDark && !ExteriaClassic && !ExteriaCustomTint;", self.theme)
++        self.assertIn("ExteriaAppleNightChatPalette() && _item.kind == ExteriaChatItemBubble", self.cell)
++        self.assertIn("_item.message.outgoing && !_item.bare", self.cell)
++
++    def test_shared_shape_and_background_only_updates(self):
++        self.assertIn("CGPathRef path = ExteriaCreateNightChatBubblePath", self.bubble)
++        self.assertIn("CGPathRef path = ExteriaCreateNightChatBubblePath", self.cell)
++        self.assertIn("insertSubview:_nightGradientPlate belowSubview:_body", self.cell)
++        method = self.cell.split("- (void)updateViewportBubbleGradientInTable:", 1)[1].split("- (void)updateNightBubbleShape", 1)[0]
++        self.assertNotIn("setNeedsDisplay", method)
++        self.assertIn("setDisableActions:YES", method)
++        self.assertIn("CGRectGetMinY(bubble)", method)
++        self.assertIn("CGRectGetMaxY(bubble)", method)
++        self.assertIn("start = exteria_night_gradient_step(top, CGRectGetMinY(bubble), bubble.size.height)", method)
++        self.assertIn("end = exteria_night_gradient_step(top + height, CGRectGetMinY(bubble), bubble.size.height)", method)
++        self.assertIn("_nightGradient.startPoint", method)
++        self.assertIn("_nightGradient.endPoint", method)
++
++    def test_reuse_and_dynamic_size(self):
++        reuse = self.cell.split("- (void)prepareForReuse", 1)[1].split("- (UIColor *)placeholderColor", 1)[0]
++        self.assertIn("_nightGradientPlate.hidden = YES", reuse)
++        self.assertIn("_body.usesViewportGradient = NO", reuse)
++        self.assertIn("_nightGradientTop = _nightGradientBottom = _nightGradientStart = _nightGradientEnd = -1", reuse)
++        growth = self.cell.split("- (void)setBodyHeight:", 1)[1].split("- (void)stopBodyGrowth", 1)[0]
++        self.assertIn("updateNightBubbleShape", growth)
++
++    def test_wallpaper_is_bundled_and_night_only(self):
++        method = self.wallpaper.split("static UIImage *ExteriaAppleNightPattern", 1)[1].split("void ExteriaAnimateAppleWallpaper", 1)[0]
++        self.assertIn("ExteriaPatternInColor([UIColor whiteColor])", method)
++        self.assertIn("dark ? nil : ExteriaAppleWallpaperImage(NO, NO)", method)
++        style = self.wallpaper.split("void ExteriaApplyWallpaperStyle", 1)[1].split("#pragma mark", 1)[0]
++        self.assertIn("if (dark) view.image = ExteriaAppleNightPattern();", style)
++        self.assertIn("if (picked) view.image = picked;", self.wallpaper)
++        self.assertIn("if (picture) view.image = picture;", self.wallpaper)
++        self.assertIn("cache.countLimit = 1", method)
++
++    def test_genuine_state_drives_indicators(self):
++        self.assertIn("ExteriaDrawStringAt(_item.timeText", self.cell)
++        self.assertIn("message.state == ExteriaMessageStateSending", self.cell)
++        self.assertIn("ExteriaCheckImage(_item.read,", self.cell)
++        self.assertIn("chipColorChosen:r.chosen", self.reactions)
++        self.assertIn("chipTextColorChosen:r.chosen", self.reactions)
++
++if __name__ == "__main__":
++    unittest.main()

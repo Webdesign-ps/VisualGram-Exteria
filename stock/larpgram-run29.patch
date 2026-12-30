@@ -1,0 +1,25 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 3e23683..8204263 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -35,6 +35,7 @@
+ #import "exteria_apple_surface.h"
+ 
+ extern UIImage *LarpPremiumBox(NSInteger months);
++static UIColor *LarpPremiumHueColor(NSInteger months, CGFloat alpha);
+ enum { LarpOwnedGiftPageCap = 64 };
+ 
+ @interface LarpSubscriptionSheet : UIViewController {
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 38648fd..0664d16 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -37,7 +37,7 @@ class GiftParticles(unittest.TestCase):
+    self.assertLessEqual(425+shift+40,470+shift)
+    self.assertLessEqual(470+shift+44,524+shift)
+  def test_premium_header_reference_details(self):
+-  for s in ("ribbonText","-5%","-15%","fixedCents","fixedStars","graySelection","0x1e1e1e","Give ton access","Give ton gifts","tintColor"):
++  for s in ("ribbonText","-5%","-15%","fixedCents","fixedStars","graySelection","0x1e1e1e","Give ton access","Give ton gifts","tintColor","static UIColor *LarpPremiumHueColor(NSInteger months, CGFloat alpha);"):
+    self.assertIn(s,C)
+   self.assertNotIn("ExteriaOpenPremiumPage",C)
+  def test_price_sparkles_not_diamonds_and_no_currency_change(self):

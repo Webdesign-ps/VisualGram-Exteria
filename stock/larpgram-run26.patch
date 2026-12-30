@@ -1,0 +1,303 @@
+diff --git a/app/features/chats/exteria_filter_bar.h b/app/features/chats/exteria_filter_bar.h
+index 79894e1..3c053ff 100644
+--- a/app/features/chats/exteria_filter_bar.h
++++ b/app/features/chats/exteria_filter_bar.h
+@@ -25,6 +25,8 @@
+ - (void)setIconName:(NSString *)name forIndex:(NSInteger)index;
+ /* what the tabs show; animated moves the tabs to their new widths and fades the name and the icon in or out, as exteraGram does when the setting changes */
+ @property (nonatomic, assign) ExteriaFolderTabStyle tabStyle;
++/* gray filled selection instead of the accent tint (gift catalog filters) */
++@property (nonatomic, assign) BOOL graySelection;
+ - (void)setTabStyle:(ExteriaFolderTabStyle)style animated:(BOOL)animated;
+ 
+ @end
+diff --git a/app/features/chats/exteria_filter_bar.m b/app/features/chats/exteria_filter_bar.m
+index f6f8ca8..703ae37 100644
+--- a/app/features/chats/exteria_filter_bar.m
++++ b/app/features/chats/exteria_filter_bar.m
+@@ -24,6 +24,7 @@
+     ExteriaEmojiLabel *_title;
+     UILabel *_badge;
+     BOOL _active;
++    BOOL _grayActive;
+     UIImageView *_plate;
+     UIImageView *_icon;
+     NSString *_iconName;
+@@ -37,6 +38,7 @@
+ - (void)redrawTitle;
+ - (void)setIconName:(NSString *)name;
+ - (void)setStyle:(ExteriaFolderTabStyle)style;
++- (void)setGrayActive:(BOOL)gray;
+ @end
+ 
+ @implementation ExteriaChip
+@@ -99,7 +101,7 @@
+     _badge.backgroundColor = active ? [UIColor colorWithWhite:1 alpha:0.28] : ExteriaColorAccent();
+     if (ExteriaThemeIsApple()) {
+         self.backgroundColor = [UIColor clearColor];
+-        _title.textColor = active ? ExteriaColorAccent() : ExteriaColorSecondary();
++        _title.textColor = active ? (_grayActive ? ExteriaColorTitle() : ExteriaColorAccent()) : ExteriaColorSecondary();
+         _badge.backgroundColor = active ? ExteriaColorAccent() : ExteriaColorMuted();
+     }
+     self.accessibilityTraits = active ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
+@@ -137,6 +139,11 @@
+     [self setNeedsLayout];
+ }
+ 
++- (void)setGrayActive:(BOOL)gray {
++    _grayActive = gray;
++    [self setActive:_active];
++}
++
+ - (void)setCount:(NSInteger)count {
+     _badge.hidden = count <= 0;
+     self.accessibilityValue = count > 0 ? [NSString stringWithFormat:@"%ld", (long)count] : nil;
+@@ -182,6 +189,7 @@
+ @interface ExteriaFilterBar () {
+     UIScrollView *_scroll;
+     NSMutableArray *_chips;
++    BOOL _graySelection;
+     BOOL _revealSelection;
+     UIView *_selection;
+     ExteriaFolderTabStyle _tabStyle;
+@@ -230,6 +238,15 @@
+     [super dealloc];
+ }
+ 
++- (BOOL)graySelection { return _graySelection; }
++
++- (void)setGraySelection:(BOOL)gray {
++    _graySelection = gray;
++    if (_selection) _selection.backgroundColor = gray ? [UIColor colorWithWhite:ExteriaThemeIsDark() ? 1 : 0 alpha:ExteriaThemeIsDark() ? 0.13 : 0.08]
++        : [ExteriaColorAccent() colorWithAlphaComponent:ExteriaThemeIsDark() ? 0.22 : 0.12];
++    for (ExteriaChip *chip in _chips) [chip setGrayActive:gray];
++}
++
+ - (void)setSelectedIndex:(NSInteger)index {
+     _selectedIndex = index;
+     for (NSUInteger i = 0; i < [_chips count]; ++i) [[_chips objectAtIndex:i] setActive:(NSInteger)i == index];
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 5f95a4d..eecd041 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -20,6 +20,7 @@
+ #include "exteria_profile.h"
+ #import "exteria_visual_gram.h"
+ #import "exteria_gift_detail_controller.h"
++#import "exteria_premium_gate_view.h"
+ #import "exteria_weak_reference.h"
+ #import "exteria_settings_kit.h"
+ #import "exteria_platform.h"
+@@ -314,7 +315,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+ 
+ /* Same offer/card spacing; the modern appearance has the reference-sized
+    recipient portrait and a 28pt taller scrolling header. */
+-static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 484.0; }
++static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 524.0; }
+ 
+ @interface LarpOffersView : UIView
+ - (LarpRecipientParticleField *)particleField;
+@@ -335,7 +336,8 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 4
+     [self viewWithTag:92].frame = CGRectMake(12, 82 + shift, w-24, 34);
+     [self viewWithTag:93].frame = CGRectMake(20, 119 + shift, w-40, 49);
+     [self viewWithTag:94].frame = CGRectMake(8, 389 + shift, w-16, 34);
+-    [self viewWithTag:95].frame = CGRectMake(0,430 + shift,w,44);
++    [self viewWithTag:96].frame = CGRectMake(24, 425 + shift, w-48, 40);
++    [self viewWithTag:95].frame = CGRectMake(0,470 + shift,w,44);
+     for (NSInteger i=0; i<3; i++) {
+         UIView *box = [self viewWithTag:i==2 ? 12 : 3*(i+1)];
+         box.frame = CGRectMake(16+i*(col+10), 174 + shift, col, 197);
+@@ -344,6 +346,8 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 4
+         [box viewWithTag:102].frame = CGRectMake(3,87,col-6,42);
+         [box viewWithTag:103].frame = CGRectMake(8,135,col-16,28);
+         [box viewWithTag:104].frame = CGRectMake(2,166,col-4,22);
++        UIView *ribbon = [box viewWithTag:105];
++        if (ribbon) { ribbon.bounds = CGRectMake(0, 0, 68, 18); ribbon.center = CGPointMake(col - 2, 4); }
+     }
+ }
+ @end
+@@ -497,7 +501,8 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 4
+ 
+ - (void)buildBodyInView:(UIView *)root {
+     BOOL attachment = [self usesAttachmentCatalogHeader];
+-    root.backgroundColor = (_collectionId || attachment) ? ExteriaColorScreen() : ExteriaColorModalBackdrop();
++    root.backgroundColor = attachment ? (ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : ExteriaColorScreen())
++        : (_collectionId ? ExteriaColorScreen() : ExteriaColorModalBackdrop());
+     _amount = [[UILabel alloc] init];
+     _amount.font = ExteriaFontSemibold(12);
+     _amount.adjustsFontSizeToFitWidth = YES;
+@@ -935,6 +940,18 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 4
+     [self presentViewController:sheet animated:YES completion:nil];
+ }
+ 
++- (void)premiumFeaturesTapped:(UITapGestureRecognizer *)gesture {
++    (void)gesture;
++    ExteriaOpenPremiumPage();
++}
++
++- (void)starsInfoTapped:(UITapGestureRecognizer *)gesture {
++    (void)gesture;
++    ExteriaGiftAlert(ExteriaLarpText(@"What are Stars", @"Що таке зірки"),
++        ExteriaLarpText(@"Stars are Telegram's in-app currency. Gifts bought with Stars can be kept on the profile or converted back to Stars.",
++            @"Зірки — це внутрішня валюта Telegram. Подарунки за зірки можна зберегти в профілі або обміняти назад на зірки."));
++}
++
+ - (void)premiumTapped:(UIButton *)sender {
+     NSInteger months = sender.tag;
+     if (_pendingPremiumMonths || self.presentedViewController) return;
+@@ -1025,7 +1042,15 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             label.numberOfLines = 2;
+             label.adjustsFontSizeToFitWidth = YES;
+             label.accessibilityHint = LarpPremiumPreviewNotice();
+-            label.text = i ? ExteriaLarpText(@"Give access to exclusive Telegram features.",@"Подаруйте доступ до ексклюзивних можливостей Telegram.") : ExteriaLarpText(@"Gift Premium", @"Подаруйте Premium");
++            if (i) {
++                NSString *base = ExteriaLarpText(@"Give ton access to exclusive features with Telegram Premium. ",@"Надайте ton доступ до ексклюзивних можливостей Telegram Premium. ");
++                NSString *link = ExteriaLarpText(@"See Features ›",@"Дивитися можливості ›");
++                NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:base] autorelease];
++                [line appendAttributedString:[[[NSAttributedString alloc] initWithString:link attributes:@{NSForegroundColorAttributeName:ExteriaColorAccent()}] autorelease]];
++                label.attributedText = line;
++                label.userInteractionEnabled = YES;
++                [label addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(premiumFeaturesTapped:)] autorelease]];
++            } else label.text = ExteriaLarpText(@"Gift Premium", @"Подаруйте Premium");
+             label.font = i ? ExteriaFontRegular(15) : ExteriaFontSemibold(25);
+             label.textColor = i ? ExteriaColorSecondary() : ExteriaColorTitle();
+             label.textAlignment = NSTextAlignmentCenter;
+@@ -1061,6 +1086,24 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+                 cost.clipsToBounds = YES;
+                 [option addSubview:cost];
+             }
++            option.clipsToBounds = YES;
++            if (i > 0) {
++                UILabel *ribbon = [[[UILabel alloc] init] autorelease];
++                ribbon.tag = 105;
++                ribbon.text = i == 1 ? @"-5%" : @"-15%";
++                ribbon.font = ExteriaFontBold(11);
++                ribbon.textColor = [UIColor whiteColor];
++                ribbon.textAlignment = NSTextAlignmentCenter;
++                CAGradientLayer *ribbonGradient = [CAGradientLayer layer];
++                ribbonGradient.colors = [NSArray arrayWithObjects:(id)[UIColor colorWithRed:.78 green:.46 blue:1 alpha:1].CGColor,
++                    (id)[UIColor colorWithRed:.62 green:.4 blue:1 alpha:1].CGColor, nil];
++                ribbonGradient.startPoint = CGPointMake(0, 0);
++                ribbonGradient.endPoint = CGPointMake(1, 1);
++                ribbonGradient.frame = CGRectMake(0, 0, 68, 18);
++                [ribbon.layer insertSublayer:ribbonGradient atIndex:0];
++                ribbon.transform = CGAffineTransformMakeRotation(-M_PI / 4);
++                [option addSubview:ribbon];
++            }
+             [option addTarget:self action:@selector(premiumTapped:) forControlEvents:UIControlEventTouchUpInside];
+             [_offers addSubview:option];
+         }
+@@ -1071,6 +1114,23 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         heading.textColor = ExteriaColorTitle();
+         heading.textAlignment = NSTextAlignmentCenter;
+         [_offers addSubview:heading];
++        UILabel *caption = [[[UILabel alloc] init] autorelease];
++        caption.tag = 96;
++        caption.numberOfLines = 2;
++        caption.font = ExteriaFontRegular(13);
++        caption.textColor = ExteriaColorSecondary();
++        caption.textAlignment = NSTextAlignmentCenter;
++        caption.adjustsFontSizeToFitWidth = YES;
++        {
++            NSString *base = ExteriaLarpText(@"Give ton gifts that can be kept on the profile or converted to Stars. ",@"Даруйте ton подарунків, які можна зберегти в профілі або обміняти на зірки. ");
++            NSString *link = ExteriaLarpText(@"What are Stars ›",@"Що таке зірки ›");
++            NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:base] autorelease];
++            [line appendAttributedString:[[[NSAttributedString alloc] initWithString:link attributes:@{NSForegroundColorAttributeName:ExteriaColorAccent()}] autorelease]];
++            caption.attributedText = line;
++        }
++        caption.userInteractionEnabled = YES;
++        [caption addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(starsInfoTapped:)] autorelease]];
++        [_offers addSubview:caption];
+         if (!_filters || (_filters.selectedIndex != _collectibles && _filters.selectedIndex != _ownedFilter)) {
+             _grid.headerView = _offers;
+             if (_filters) [_offers addSubview:_filters];
+@@ -1079,16 +1139,22 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         [self.session larpOffers:^(NSArray *options) {
+             for (NSArray *offer in options) {
+                 BOOL stars = [offer[1] isEqual:@"XTR"];
+-                UIView *box = [_offers viewWithTag:[offer[0] integerValue]];
++                NSInteger months = [offer[0] integerValue];
++                UIView *box = [_offers viewWithTag:months];
+                 UILabel *cost = (UILabel *)[box viewWithTag:stars ? 104 : 103];
+-                if (stars) cost.accessibilityValue = [offer[2] stringValue];
+-                if (stars) cost.attributedText = LarpCurrency([NSNumberFormatter localizedStringFromNumber:offer[2] numberStyle:NSNumberFormatterDecimalStyle],NO);
+-                else {
++                if (stars) {
++                    long long fixedStars = months == 3 ? 1000 : months == 6 ? 1500 : 2500;
++                    cost.accessibilityValue = [@(fixedStars) stringValue];
++                    NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:@"or "] autorelease];
++                    [line appendAttributedString:LarpCurrency([NSNumberFormatter localizedStringFromNumber:@(fixedStars) numberStyle:NSNumberFormatterDecimalStyle],NO)];
++                    cost.attributedText = line;
++                } else if ([offer[1] isEqualToString:@"USD"]) {
++                    long long fixedCents = months == 3 ? 1799 : months == 6 ? 2299 : 3999;
+                     NSNumberFormatter *fmt = [[[NSNumberFormatter alloc] init] autorelease];
+                     fmt.numberStyle = NSNumberFormatterCurrencyISOCodeStyle;
+                     fmt.currencyCode = offer[1];
+                     NSInteger digits = MIN(4,fmt.maximumFractionDigits);
+-                    cost.text = [fmt stringFromNumber:[NSDecimalNumber decimalNumberWithMantissa:[offer[2] unsignedLongLongValue] exponent:(short)-digits isNegative:NO]];
++                    cost.text = [fmt stringFromNumber:[NSDecimalNumber decimalNumberWithMantissa:(unsigned long long)fixedCents exponent:(short)-digits isNegative:NO]];
+                     cost.backgroundColor = [ExteriaColorAccent() colorWithAlphaComponent:0.12];
+                 }
+             }
+@@ -1250,6 +1316,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+ 
+     _firstPrice = (NSInteger)titles.count;
+     _filters = [[ExteriaFilterBar alloc] initWithTitles:titles];
++    _filters.graySelection = [self usesAttachmentCatalogHeader];
+     _filters.tag = 95;
+     _filters.delegate = self;
+     [self.view addSubview:_filters];
+diff --git a/app/features/gifts/exteria_larp_gift_particles.h b/app/features/gifts/exteria_larp_gift_particles.h
+index ece1aba..c392e64 100644
+--- a/app/features/gifts/exteria_larp_gift_particles.h
++++ b/app/features/gifts/exteria_larp_gift_particles.h
+@@ -23,18 +23,18 @@ static inline double larp_gift_random(unsigned index, unsigned salt) {
+ }
+ static inline unsigned larp_gift_particle_count(double width, double height) {
+     if (width < 100 || height < 52 || !isfinite(width) || !isfinite(height)) return 0;
+-    return (unsigned)larp_gift_clamp(ceil(width / 4.7), 56, 88);
++    return (unsigned)larp_gift_clamp(ceil(width / 2.9), 96, 128);
+ }
+ static inline larp_gift_particle larp_gift_particle_spec(unsigned index, double width, double height,
+                                                         double cx, double cy, double avatarRadius) {
+     larp_gift_particle p = {0};
+-    p.star = index % 6 == 0;
+-    p.size = p.star ? 6.2 + larp_gift_random(index, 1) * 6.7 : 2.8 + larp_gift_random(index, 1) * 5.6;
+-    p.life = 4.8 + larp_gift_random(index, 2) * 2.7;
++    p.star = index % 4 == 0;
++    p.size = p.star ? 7.5 + larp_gift_random(index, 1) * 9.5 : 3.5 + larp_gift_random(index, 1) * 7.0;
++    p.life = 3.8 + larp_gift_random(index, 2) * 2.6;
+     p.phase = larp_gift_random(index, 3);
+-    p.opacity = .32 + larp_gift_random(index, 4) * .52;
++    p.opacity = .5 + larp_gift_random(index, 4) * .5;
+     double theta = 6.283185307179586 * fmod((index + .5) * .618033988749895, 1.0);
+-    double radius = avatarRadius * (.72 + .72 * larp_gift_random(index, 5));
++    double radius = avatarRadius * (.7 + 1.9 * larp_gift_random(index, 5));
+     double margin = p.size * .5 + 1;
+     p.sx = larp_gift_clamp(cx + cos(theta) * radius, margin, width - margin);
+     p.sy = larp_gift_clamp(cy + sin(theta) * radius * .75 + 20 * larp_gift_random(index, 6), margin, height - margin);
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 915320d..5354584 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -25,7 +25,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("setFieldVisible:NO",C)
+   self.assertIn("viewDidAppear:",C)
+   self.assertIn("avatarSide = ExteriaThemeIsApple() ? 100.0 : 72.0",C)
+-  self.assertIn("return ExteriaThemeIsApple() ? 512.0 : 484.0",C)
++  self.assertIn("return ExteriaThemeIsApple() ? 552.0 : 524.0",C)
+   self.assertIn("174 + shift",C)
+   for side in (72,100):
+    shift=side-72
+@@ -33,8 +33,9 @@ class GiftParticles(unittest.TestCase):
+    self.assertLessEqual(82+shift+34,119+shift)
+    self.assertLessEqual(119+shift+49,174+shift)
+    self.assertLessEqual(174+shift+197,389+shift)
+-   self.assertLessEqual(389+shift+34,430+shift)
+-   self.assertLessEqual(430+shift+44,484+shift)
++   self.assertLessEqual(389+shift+34,425+shift)
++   self.assertLessEqual(425+shift+40,470+shift)
++   self.assertLessEqual(470+shift+44,524+shift)
+  def test_price_sparkles_not_diamonds_and_no_currency_change(self):
+   self.assertIn("LarpGiftPriceGlints",G)
+   self.assertIn("larp_gift_badge_glint",G)

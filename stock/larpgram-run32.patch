@@ -1,0 +1,1175 @@
+diff --git a/app/features/chats/exteria_profile_controller.m b/app/features/chats/exteria_profile_controller.m
+index 4c2a054..bcf99f4 100644
+--- a/app/features/chats/exteria_profile_controller.m
++++ b/app/features/chats/exteria_profile_controller.m
+@@ -20,6 +20,7 @@
+ #import "exteria_profile_action.h"
+ #import "exteria_chat_settings.h"
+ #import "exteria_name_badge.h"
++#import "exteria_image_decoder.h"
+ #import "exteria_visual_gram.h"
+ 
+ #import <QuartzCore/QuartzCore.h>
+@@ -90,6 +91,8 @@
+     UIView *_head;
+     ExteriaProfileIdentityView *_identity;
+     ExteriaAvatarView *_avatar;
++    NSMutableArray *_pinnedGiftViews;
++    NSString *_pinnedGiftSignature;
+     ExteriaEmojiLabel *_name;
+     UILabel *_status;
+     ExteriaRatingBadge *_ratingBadge;
+@@ -252,6 +255,8 @@
+ }
+ 
+ - (void)dealloc {
++    [_pinnedGiftViews release];
++    [_pinnedGiftSignature release];
+     [[NSNotificationCenter defaultCenter] removeObserver:self name:ExteriaChatSettingsDidChangeNotification object:nil];
+     [_weak clear];
+     [_weak release];
+@@ -592,8 +597,11 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+     BOOL apple=ExteriaThemeIsApple();
+     NSString *mobile=apple?LarpModernText(@"Phone",@"Телефон",@"Телефон"):NSLocalizedString(@"profile.phone",nil);
+     NSString *handle=apple?LarpModernText(@"Username",@"Ім’я користувача",@"Имя пользователя"):NSLocalizedString(@"profile.username",nil);
+-    NSArray *phoneRow=@[mobile,ExteriaOwnPhoneText(_person.phone)];
+-    NSArray *usernameRow=@[handle,_person.username.length?[@"@" stringByAppendingString:_person.username]:@""];
++    BOOL ownProfile = _person.userId > 0 && [_session ownPerson].userId == _person.userId;
++    NSString *fakePhone = ownProfile ? ExteriaFakePhone(_session) : nil;
++    NSString *fakeUser = ownProfile ? ExteriaFakeUsername(_session) : nil;
++    NSArray *phoneRow=@[mobile,fakePhone.length ? fakePhone : ExteriaOwnPhoneText(_person.phone)];
++    NSArray *usernameRow=@[handle,fakeUser.length ? [@"@" stringByAppendingString:fakeUser] : (_person.username.length?[@"@" stringByAppendingString:_person.username]:@"")];
+     NSArray *bioRow=@[NSLocalizedString(@"profile.about",nil),_about?:@""];
+     NSArray *birthRow=@[NSLocalizedString(@"profile.birthday",nil),birthday];
+     NSMutableArray *infoRows=[NSMutableArray arrayWithArray:apple?@[phoneRow,usernameRow,bioRow,birthRow]:@[phoneRow,bioRow,usernameRow,birthRow]];
+@@ -890,6 +898,52 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+ #pragma clang diagnostic pop
+ 
+ /* the head scrolls with the tiles, so it has a fixed frame that this works out from the width */
++/* pinned local collectibles (worn one first) float around the own avatar */
++- (void)refreshPinnedGiftBubbles {
++    if (!_head) return;
++    BOOL own = _person && _person.userId > 0 && [_session ownPerson].userId == _person.userId;
++    NSArray *gifts = own ? ExteriaFakePinnedGifts(_session) : @[];
++    NSMutableString *signature = [NSMutableString string];
++    for (ExteriaStarGift *gift in gifts) [signature appendFormat:@"%@,", gift.localRecordId ?: @""];
++    if (![_pinnedGiftSignature isEqualToString:signature]) {
++        for (UIView *view in _pinnedGiftViews) [view removeFromSuperview];
++        [_pinnedGiftViews release];
++        _pinnedGiftViews = [[NSMutableArray alloc] init];
++        [_pinnedGiftSignature release];
++        _pinnedGiftSignature = [signature copy];
++        NSUInteger index = 0;
++        for (ExteriaStarGift *gift in gifts) {
++            UIImage *image = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 160) : (gift.localArtwork ? ExteriaDecodeImage(gift.localArtwork, 160) : nil);
++            if (!image) continue;
++            UIImageView *view = [[UIImageView alloc] initWithImage:image];
++            view.contentMode = UIViewContentModeScaleAspectFit;
++            view.userInteractionEnabled = NO;
++            view.bounds = CGRectMake(0, 0, 40, 40);
++            [_head addSubview:view];
++            [_pinnedGiftViews addObject:view];
++            if (!ExteriaReduceMotionEnabled()) {
++                [UIView animateWithDuration:1.8 + index * 0.35 delay:0 options:UIViewAnimationOptionRepeat|UIViewAnimationOptionAutoreverse|UIViewAnimationOptionAllowUserInteraction
++                                 animations:^{ view.transform = CGAffineTransformMakeTranslation(0, 5); } completion:nil];
++            }
++            [view release];
++            index++;
++        }
++    }
++    if (!_pinnedGiftViews.count) return;
++    CGRect avatarRect = [_identity convertRect:_avatar.frame toView:_head];
++    if (CGRectIsEmpty(avatarRect)) return;
++    CGPoint center = CGPointMake(CGRectGetMidX(avatarRect), CGRectGetMidY(avatarRect));
++    CGFloat radius = CGRectGetWidth(avatarRect) / 2 + 34;
++    static const CGFloat offsets[][2] = {{-1.15,-0.45},{-1.3,0.3},{-0.95,0.8},{1.15,-0.45},{1.3,0.3},{0.95,0.8}};
++    NSUInteger count = MIN(_pinnedGiftViews.count, 6);
++    for (NSUInteger i = 0; i < count; i++) {
++        UIView *view = _pinnedGiftViews[i];
++        view.center = CGPointMake(center.x + offsets[i][0] * radius, center.y + offsets[i][1] * radius);
++        view.hidden = _heroOpen;
++    }
++    for (NSUInteger i = count; i < _pinnedGiftViews.count; i++) [_pinnedGiftViews[i] setHidden:YES];
++}
++
+ - (void)layoutHead {
+     CGFloat width = _grid.bounds.size.width;
+     if (width <= 0) return;
+@@ -901,6 +955,7 @@ static UILabel *ExteriaProfileLabel(UIColor *color, UIFont *font, NSInteger alig
+     _identity.frame = CGRectMake(0, y, width, EXTERIA_IDENTITY_HEIGHT + identityExtra);
+     [_identity setNeedsLayout];
+     [_identity layoutIfNeeded];
++    [self refreshPinnedGiftBubbles];
+     CGFloat wideHeight = _heroOpen ? _heroHeight : 0;
+     /* the photo reaches up under the bar and the status bar: its frame begins above the head by the inset of the list */
+     if (_hero) _hero.frame = _heroOpen ? CGRectMake(0, -_grid.topInset, width, _grid.topInset + wideHeight) : _heroCircle;
+diff --git a/app/features/chats/exteria_settings_controller.m b/app/features/chats/exteria_settings_controller.m
+index 38d1d38..5534201 100644
+--- a/app/features/chats/exteria_settings_controller.m
++++ b/app/features/chats/exteria_settings_controller.m
+@@ -427,6 +427,10 @@ static NSString *LarpAboutTitle(void) { return LarpSettingsText(@"About",@"Пр
+     [identity setName:_person.name developer:ExteriaPersonIsDeveloper(_person)];
+     NSString *phone = ExteriaOwnPhoneText(_person.phone);
+     NSString *handleText = _person.username.length ? [@"@" stringByAppendingString:_person.username] : nil;
++    NSString *fakePhone = ExteriaFakePhone(_session);
++    if (fakePhone.length) phone = fakePhone;
++    NSString *fakeUser = ExteriaFakeUsername(_session);
++    if (fakeUser.length) handleText = [@"@" stringByAppendingString:fakeUser];
+     identity.line.text = phone.length && handleText.length ? [NSString stringWithFormat:@"%@ • %@", phone, handleText] : (handleText ?: phone);
+     identity.line.adjustsFontSizeToFitWidth = YES;
+     identity.line.minimumScaleFactor = 0.75;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index cb3c015..5dbb5c9 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -233,6 +233,409 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+ }
+ @end
+ 
++static NSString *ExteriaDetailRarity(int32_t permille);
++
++static UILabel *LarpSheetLabel(NSString *text, UIFont *font, UIColor *color) {
++    UILabel *label = [[UILabel alloc] init];
++    label.text = text;
++    label.font = font;
++    label.textColor = color;
++    label.backgroundColor = [UIColor clearColor];
++    return [label autorelease];
++}
++
++static UIView *LarpSheetFeatureRow(NSString *icon, NSString *title, NSString *subtitle, CGFloat y, CGFloat width) {
++    UIView *row = [[[UIView alloc] initWithFrame:CGRectMake(0, y, width, 58)] autorelease];
++    UILabel *iconLabel = LarpSheetLabel(icon, [UIFont systemFontOfSize:26], ExteriaColorAccent());
++    iconLabel.frame = CGRectMake(16, 4, 34, 34);
++    [row addSubview:iconLabel];
++    UILabel *titleLabel = LarpSheetLabel(title, ExteriaFontSemibold(16), ExteriaColorTitle());
++    titleLabel.frame = CGRectMake(58, 2, width - 74, 22);
++    [row addSubview:titleLabel];
++    UILabel *subLabel = LarpSheetLabel(subtitle, ExteriaFontRegular(13), ExteriaColorSecondary());
++    subLabel.numberOfLines = 2;
++    subLabel.frame = CGRectMake(58, 26, width - 74, 32);
++    [row addSubview:subLabel];
++    return row;
++}
++
++static NSArray *LarpSheetFactRow(NSString *title, CGFloat y, CGFloat width) {
++    UIView *row = [[[UIView alloc] initWithFrame:CGRectMake(0, y, width, 40)] autorelease];
++    UILabel *titleLabel = LarpSheetLabel(title, ExteriaFontRegular(14), ExteriaColorSecondary());
++    titleLabel.frame = CGRectMake(16, 8, 110, 24);
++    [row addSubview:titleLabel];
++    UILabel *valueLabel = LarpSheetLabel(@"", ExteriaFontSemibold(15), ExteriaColorTitle());
++    valueLabel.frame = CGRectMake(132, 8, width - 148, 24);
++    [row addSubview:valueLabel];
++    return @[row, valueLabel];
++}
++
++static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
++    UIImage *image = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 400) : nil;
++    if (!image && gift.localArtwork) image = ExteriaDecodeImage(gift.localArtwork, 400);
++    return image;
++}
++
++/* fake collectible upgrade: intro, endless spinner, attribute roulette, result */
++@interface LarpFakeUpgradeSheet : UIViewController
++@property (nonatomic, retain) ExteriaSession *session;
++@property (nonatomic, retain) ExteriaSavedGift *saved;
++@property (nonatomic, copy) BOOL (^confirm)(NSDictionary *variant, BOOL withSenderName);
++@property (nonatomic, copy) void (^finished)(void);
++@end
++
++@interface LarpFakeUpgradeSheet () {
++    NSArray *_pool;
++    UIView *_hero, *_introView, *_rouletteView, *_resultView;
++    UILabel *_titleLabel, *_checkMark;
++    UILabel *_modelValue, *_patternValue, *_backdropValue;
++    UILabel *_resultOwner, *_resultModel, *_resultPattern, *_resultBackdrop, *_resultSupply;
++    UIImageView *_poster;
++    UIActivityIndicatorView *_spinner;
++    UIButton *_actionButton;
++    BOOL _withSenderName;
++    NSTimer *_timer;
++    NSDate *_startedAt;
++    NSDictionary *_current;
++    NSUInteger _seed;
++}
++@end
++
++@implementation LarpFakeUpgradeSheet
++
++@synthesize session = _session;
++@synthesize saved = _saved;
++@synthesize confirm = _confirm;
++@synthesize finished = _finished;
++
++- (void)dealloc {
++    [_timer invalidate];
++    [_pool release];
++    [_hero release];
++    [_introView release];
++    [_rouletteView release];
++    [_resultView release];
++    [_titleLabel release];
++    [_checkMark release];
++    [_modelValue release];
++    [_patternValue release];
++    [_backdropValue release];
++    [_resultOwner release];
++    [_resultModel release];
++    [_resultPattern release];
++    [_resultBackdrop release];
++    [_resultSupply release];
++    [_poster release];
++    [_spinner release];
++    [_actionButton release];
++    [_startedAt release];
++    [_current release];
++    [_session release];
++    [_saved release];
++    [_confirm release];
++    [_finished release];
++    [super dealloc];
++}
++
++- (void)viewWillDisappear:(BOOL)animated {
++    [_timer invalidate];
++    _timer = nil;
++    [super viewWillDisappear:animated];
++}
++
++- (NSDictionary *)nextVariant {
++    _seed = _seed * 1664525u + 1013904223u;
++    NSUInteger index = _pool.count ? (_seed >> 16) % _pool.count : 0;
++    return _pool.count ? _pool[index] : @{};
++}
++
++- (NSString *)rarityText:(NSDictionary *)variant key:(NSString *)key name:(NSString *)name {
++    NSString *rarity = ExteriaDetailRarity([(variant[key] ?: @0) intValue]);
++    return rarity.length ? [NSString stringWithFormat:@"%@  %@", name ?: @"", rarity] : (name ?: @"");
++}
++
++- (void)applyVariant:(NSDictionary *)variant {
++    [_current release];
++    _current = [variant retain];
++    _modelValue.text = [self rarityText:variant key:@"modelPermille" name:variant[@"model"]];
++    _patternValue.text = [self rarityText:variant key:@"patternPermille" name:variant[@"pattern"]];
++    _backdropValue.text = [self rarityText:variant key:@"backdropPermille" name:variant[@"backdrop"]];
++    _hero.backgroundColor = ExteriaGiftRgb([variant[@"center"] unsignedIntValue]);
++}
++
++- (void)tick:(NSTimer *)timer {
++    [self applyVariant:[self nextVariant]];
++    NSTimeInterval elapsed = _startedAt ? [[NSDate date] timeIntervalSinceDate:_startedAt] : 0;
++    if (elapsed > 3.2) [self finishRoulette];
++    else if (elapsed > 1.8 && timer.timeInterval < 0.4) {
++        [timer invalidate];
++        _timer = [NSTimer scheduledTimerWithTimeInterval:timer.timeInterval * 1.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
++    }
++}
++
++- (void)finishRoulette {
++    [_timer invalidate];
++    _timer = nil;
++    if (!_current) [self applyVariant:[self nextVariant]];
++    BOOL ok = _confirm ? _confirm(_current, _withSenderName) : NO;
++    if (!ok) {
++        [self dismissViewControllerAnimated:YES completion:nil];
++        ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
++        return;
++    }
++    ExteriaSavedGift *updated = _saved.gift.localRecordId.length ? ExteriaFakeSavedGiftWithRecordId(_saved.gift.localRecordId, NO) : nil;
++    ExteriaStarGift *gift = updated ? updated.gift : _saved.gift;
++    _titleLabel.text = gift.number > 0 ? [NSString stringWithFormat:@"%@ #%d", gift.title, (int)gift.number] : gift.title;
++    _resultOwner.text = [self.session ownPerson].name ?: @"";
++    _resultModel.text = [self rarityText:_current key:@"modelPermille" name:_current[@"model"]];
++    _resultPattern.text = [self rarityText:_current key:@"patternPermille" name:_current[@"pattern"]];
++    _resultBackdrop.text = [self rarityText:_current key:@"backdropPermille" name:_current[@"backdrop"]];
++    NSInteger total = gift.total > 0 ? gift.total : 3000;
++    NSString *issued = [NSString stringWithFormat:@"%@/%@", [NSNumberFormatter localizedStringFromNumber:@(gift.number) numberStyle:NSNumberFormatterDecimalStyle], [NSNumberFormatter localizedStringFromNumber:@(total) numberStyle:NSNumberFormatterDecimalStyle]];
++    _resultSupply.text = [NSString stringWithFormat:NSLocalizedString(@"gifts.row.issued", nil), issued];
++    _hero.backgroundColor = ExteriaGiftRgb([_current[@"center"] unsignedIntValue]);
++    _introView.hidden = YES;
++    _rouletteView.hidden = YES;
++    _resultView.hidden = NO;
++    [_actionButton setTitle:NSLocalizedString(@"notice.ok", nil) forState:UIControlStateNormal];
++    [_actionButton removeTarget:self action:@selector(skipTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_actionButton addTarget:self action:@selector(okTapped) forControlEvents:UIControlEventTouchUpInside];
++}
++
++- (void)checkTapped {
++    _withSenderName = !_withSenderName;
++    _checkMark.hidden = !_withSenderName;
++}
++
++- (void)closeTapped {
++    [self dismissViewControllerAnimated:YES completion:nil];
++}
++
++- (void)skipTapped {
++    [self finishRoulette];
++}
++
++- (void)okTapped {
++    void (^done)(void) = _finished ? [[_finished copy] autorelease] : nil;
++    [self dismissViewControllerAnimated:YES completion:^{ if (done) done(); }];
++}
++
++- (void)upgradeTapped {
++    if (LarpLocalStars(_session) >= 0 && LarpLocalStars(_session) < 25) {
++        ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
++        return;
++    }
++    _introView.hidden = YES;
++    _rouletteView.hidden = NO;
++    [_actionButton setTitle:ExteriaLarpText(@"Skip", @"Пропустити") forState:UIControlStateNormal];
++    [_actionButton removeTarget:self action:@selector(upgradeTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_actionButton addTarget:self action:@selector(skipTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_spinner startAnimating];
++    __block LarpFakeUpgradeSheet *captured = self;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++        if (!captured.view.window) return;
++        [captured->_spinner stopAnimating];
++        captured->_startedAt = [[NSDate date] retain];
++        [captured applyVariant:[captured nextVariant]];
++        captured->_timer = [NSTimer scheduledTimerWithTimeInterval:0.11 target:captured selector:@selector(tick:) userInfo:nil repeats:YES];
++    });
++}
++
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    self.view.backgroundColor = [UIColor colorWithWhite:.08 alpha:1];
++    _seed = (NSUInteger)([NSDate timeIntervalSinceReferenceDate] * 1000.0) | 1u;
++    _pool = [ExteriaFakeUpgradePool(_session, _saved.gift) retain];
++    CGFloat w = self.view.bounds.size.width;
++    UIScrollView *scroll = [[[UIScrollView alloc] initWithFrame:self.view.bounds] autorelease];
++    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    scroll.contentSize = CGSizeMake(0, 622);
++    [self.view addSubview:scroll];
++    _hero = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 220)];
++    _hero.backgroundColor = [UIColor colorWithRed:.91 green:.36 blue:.54 alpha:1];
++    [scroll addSubview:_hero];
++    _poster = [[UIImageView alloc] initWithFrame:CGRectMake((w - 140) / 2, 30, 140, 140)];
++    _poster.contentMode = UIViewContentModeScaleAspectFit;
++    _poster.image = LarpSheetPoster(_saved.gift);
++    [_hero addSubview:_poster];
++    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
++    close.frame = CGRectMake(12, 12, 44, 44);
++    close.backgroundColor = [UIColor colorWithWhite:0 alpha:.18];
++    close.layer.cornerRadius = 22;
++    close.tintColor = [UIColor whiteColor];
++    [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
++    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_hero addSubview:close];
++    _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
++    _spinner.center = CGPointMake(w / 2, 100);
++    _spinner.hidesWhenStopped = YES;
++    [_hero addSubview:_spinner];
++    _titleLabel = [LarpSheetLabel(_saved.gift.title, ExteriaFontSemibold(22), ExteriaColorTitle()) retain];
++    _titleLabel.textAlignment = NSTextAlignmentCenter;
++    _titleLabel.frame = CGRectMake(16, 232, w - 32, 30);
++    [scroll addSubview:_titleLabel];
++    UILabel *subtitle = LarpSheetLabel(ExteriaLarpText(@"This gift can be made a unique collectible.", @"Цей подарунок можна зробити унікальним колекційним."), ExteriaFontRegular(15), ExteriaColorSecondary());
++    subtitle.textAlignment = NSTextAlignmentCenter;
++    subtitle.numberOfLines = 2;
++    subtitle.frame = CGRectMake(24, 264, w - 48, 44);
++    [scroll addSubview:subtitle];
++    _introView = [[UIView alloc] initWithFrame:CGRectMake(0, 314, w, 200)];
++    [_introView addSubview:LarpSheetFeatureRow(@"💎", ExteriaLarpText(@"Uniqueness", @"Унікальність"), ExteriaLarpText(@"The gift will receive a unique number, model, backdrop and pattern.", @"Подарунку будуть присвоєні унікальний номер, модель, фон і візерунок."), 0, w)];
++    [_introView addSubview:LarpSheetFeatureRow(@"🔨", ExteriaLarpText(@"Can be sold", @"Можна продати"), ExteriaLarpText(@"The gift can be sold or put up for auction on third-party NFT marketplaces.", @"Подарунок можна продати або виставити на аукціон на сторонніх NFT-майданчиках."), 62, w)];
++    [_introView addSubview:LarpSheetFeatureRow(@"👑", ExteriaLarpText(@"Can be worn", @"Можна носити"), ExteriaLarpText(@"The gift can be added to your profile and used as a cover or status.", @"Подарунок можна додати в профіль і використовувати як обкладинку або статус."), 124, w)];
++    UIButton *check = [UIButton buttonWithType:UIButtonTypeCustom];
++    check.frame = CGRectMake(16, 188, 28, 28);
++    check.layer.cornerRadius = 14;
++    check.layer.borderWidth = 1.5;
++    check.layer.borderColor = ExteriaColorSecondary().CGColor;
++    [check addTarget:self action:@selector(checkTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_introView addSubview:check];
++    _checkMark = [LarpSheetLabel(@"✓", ExteriaFontBold(16), ExteriaColorAccent()) retain];
++    _checkMark.frame = CGRectMake(0, 2, 28, 24);
++    _checkMark.textAlignment = NSTextAlignmentCenter;
++    _checkMark.hidden = YES;
++    [check addSubview:_checkMark];
++    UILabel *checkTitle = LarpSheetLabel(ExteriaLarpText(@"With sender name", @"З ім'ям відправника"), ExteriaFontRegular(14), ExteriaColorSecondary());
++    checkTitle.frame = CGRectMake(54, 192, w - 70, 22);
++    [_introView addSubview:checkTitle];
++    [scroll addSubview:_introView];
++    _rouletteView = [[UIView alloc] initWithFrame:CGRectMake(0, 314, w, 200)];
++    NSArray *modelRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.model", nil), 0, w);
++    [_rouletteView addSubview:modelRow[0]];
++    _modelValue = [modelRow[1] retain];
++    NSArray *patternRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.pattern", nil), 54, w);
++    [_rouletteView addSubview:patternRow[0]];
++    _patternValue = [patternRow[1] retain];
++    NSArray *backdropRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.backdrop", nil), 108, w);
++    [_rouletteView addSubview:backdropRow[0]];
++    _backdropValue = [backdropRow[1] retain];
++    _rouletteView.hidden = YES;
++    [scroll addSubview:_rouletteView];
++    _resultView = [[UIView alloc] initWithFrame:CGRectMake(0, 314, w, 210)];
++    NSArray *ownerRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.owner", nil), 0, w);
++    [_resultView addSubview:ownerRow[0]];
++    _resultOwner = [ownerRow[1] retain];
++    NSArray *resultModelRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.model", nil), 42, w);
++    [_resultView addSubview:resultModelRow[0]];
++    _resultModel = [resultModelRow[1] retain];
++    NSArray *resultPatternRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.pattern", nil), 84, w);
++    [_resultView addSubview:resultPatternRow[0]];
++    _resultPattern = [resultPatternRow[1] retain];
++    NSArray *resultBackdropRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.backdrop", nil), 126, w);
++    [_resultView addSubview:resultBackdropRow[0]];
++    _resultBackdrop = [resultBackdropRow[1] retain];
++    NSArray *supplyRow = LarpSheetFactRow(NSLocalizedString(@"gifts.row.quantity", nil), 168, w);
++    [_resultView addSubview:supplyRow[0]];
++    _resultSupply = [supplyRow[1] retain];
++    _resultView.hidden = YES;
++    [scroll addSubview:_resultView];
++    _actionButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _actionButton.frame = CGRectMake(16, 532, w - 32, 52);
++    _actionButton.backgroundColor = ExteriaColorAccent();
++    _actionButton.layer.cornerRadius = 26;
++    _actionButton.titleLabel.font = ExteriaFontSemibold(17);
++    [_actionButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_actionButton setTitle:[NSString stringWithFormat:NSLocalizedString(@"gifts.upgrade.for", nil), ExteriaStarsText(25)] forState:UIControlStateNormal];
++    [_actionButton addTarget:self action:@selector(upgradeTapped) forControlEvents:UIControlEventTouchUpInside];
++    [scroll addSubview:_actionButton];
++}
++
++@end
++
++/* wear intro for a unique local collectible, as in the original client */
++@interface LarpFakeWearSheet : UIViewController
++@property (nonatomic, retain) ExteriaSession *session;
++@property (nonatomic, retain) ExteriaSavedGift *saved;
++@property (nonatomic, copy) BOOL (^confirm)(void);
++@property (nonatomic, copy) void (^finished)(void);
++@end
++
++@interface LarpFakeWearSheet () {
++    UIView *_hero;
++    UIButton *_actionButton;
++}
++@end
++
++@implementation LarpFakeWearSheet
++
++@synthesize session = _session;
++@synthesize saved = _saved;
++@synthesize confirm = _confirm;
++@synthesize finished = _finished;
++
++- (void)dealloc {
++    [_hero release];
++    [_actionButton release];
++    [_session release];
++    [_saved release];
++    [_confirm release];
++    [_finished release];
++    [super dealloc];
++}
++
++- (void)closeTapped {
++    [self dismissViewControllerAnimated:YES completion:nil];
++}
++
++- (void)wearTapped {
++    BOOL ok = _confirm ? _confirm() : NO;
++    if (!ok) return;
++    void (^done)(void) = _finished ? [[_finished copy] autorelease] : nil;
++    [self dismissViewControllerAnimated:YES completion:^{ if (done) done(); }];
++}
++
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    self.view.backgroundColor = [UIColor colorWithWhite:.08 alpha:1];
++    CGFloat w = self.view.bounds.size.width;
++    UIScrollView *scroll = [[[UIScrollView alloc] initWithFrame:self.view.bounds] autorelease];
++    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    scroll.contentSize = CGSizeMake(0, 622);
++    [self.view addSubview:scroll];
++    ExteriaStarGift *gift = _saved.gift;
++    _hero = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 220)];
++    _hero.backgroundColor = ExteriaGiftRgb(gift.backdropCenter);
++    [scroll addSubview:_hero];
++    UILabel *avatar = LarpSheetLabel([self.session ownPerson].initials ?: @"?", ExteriaFontBold(28), [UIColor whiteColor]);
++    avatar.textAlignment = NSTextAlignmentCenter;
++    avatar.backgroundColor = [UIColor colorWithRed:1 green:.72 blue:.23 alpha:1];
++    avatar.layer.cornerRadius = 42;
++    avatar.layer.masksToBounds = YES;
++    avatar.frame = CGRectMake((w - 84) / 2, 56, 84, 84);
++    [_hero addSubview:avatar];
++    UIButton *close = [UIButton buttonWithType:UIButtonTypeCustom];
++    close.frame = CGRectMake(12, 12, 44, 44);
++    close.backgroundColor = [UIColor colorWithWhite:0 alpha:.18];
++    close.layer.cornerRadius = 22;
++    close.tintColor = [UIColor whiteColor];
++    [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
++    [close addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_hero addSubview:close];
++    NSString *headline = gift.number > 0 ? [NSString stringWithFormat:@"%@ #%d", gift.title, (int)gift.number] : gift.title;
++    UILabel *title = LarpSheetLabel([NSString stringWithFormat:ExteriaLarpText(@"Wear %@", @"Носити %@"), headline], ExteriaFontSemibold(20), ExteriaColorTitle());
++    title.textAlignment = NSTextAlignmentCenter;
++    title.frame = CGRectMake(16, 232, w - 32, 28);
++    [scroll addSubview:title];
++    UILabel *subtitle = LarpSheetLabel(ExteriaLarpText(@"for unique benefits in your profile", @"для унікальних переваг у вашому профілі"), ExteriaFontRegular(14), ExteriaColorSecondary());
++    subtitle.textAlignment = NSTextAlignmentCenter;
++    subtitle.frame = CGRectMake(24, 264, w - 48, 22);
++    [scroll addSubview:subtitle];
++    [scroll addSubview:LarpSheetFeatureRow(@"💎", ExteriaLarpText(@"Shimmering badge", @"Мерцаючий значок"), ExteriaLarpText(@"The gift will be shown next to your name as a shining badge.", @"Подарунок відображатиметься поряд із вашим ім'ям у вигляді сяючого значка."), 306, w)];
++    [scroll addSubview:LarpSheetFeatureRow(@"🖼", ExteriaLarpText(@"Unique profile design", @"Унікальне оформлення профілю"), ExteriaLarpText(@"Profile color and background emoji change to the gift's backdrop and pattern.", @"Колір і фоновий емодзі в профілі змінюються на фон і візерунок подарунка."), 372, w)];
++    [scroll addSubview:LarpSheetFeatureRow(@"✅", ExteriaLarpText(@"Owner status confirmation", @"Підтвердження статусу власника"), ExteriaLarpText(@"Tapping the gift badge opens information about it and its owner.", @"При натисканні на значок подарунка відкриється інформація про нього та його власника."), 438, w)];
++    _actionButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _actionButton.frame = CGRectMake(16, 532, w - 32, 52);
++    _actionButton.backgroundColor = ExteriaColorAccent();
++    _actionButton.layer.cornerRadius = 26;
++    _actionButton.titleLabel.font = ExteriaFontSemibold(17);
++    [_actionButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_actionButton setTitle:ExteriaLarpText(@"Wear", @"Носити") forState:UIControlStateNormal];
++    [_actionButton addTarget:self action:@selector(wearTapped) forControlEvents:UIControlEventTouchUpInside];
++    [scroll addSubview:_actionButton];
++}
++
++@end
++
+ @implementation ExteriaGiftDetailController
+ 
+ @synthesize changedHandler = _changedHandler;
+@@ -927,6 +1330,10 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+         [self refreshWearTitle];
+         if (_saved.messageId > 0) [self buttonTitled:NSLocalizedString(_saved.pinned ? @"gifts.unpin" : @"gifts.pin", nil) symbol:(_saved.pinned ? ExteriaSymbolUnpin : ExteriaSymbolPin) action:@selector(togglePinned) destructive:NO];
+     }
++    if (gift.local && _mine) {
++        BOOL pinned = ExteriaFakeGiftPinned(self.session, gift);
++        [self buttonTitled:NSLocalizedString(pinned ? @"gifts.unpin" : @"gifts.pin", nil) symbol:(pinned ? ExteriaSymbolUnpin : ExteriaSymbolPin) action:@selector(toggleLocalPin) destructive:NO];
++    }
+     if (gift.unique) [self buttonTitled:NSLocalizedString(@"gifts.transfer", nil) symbol:ExteriaSymbolForward action:@selector(chooseRecipient) destructive:NO];
+     [self refreshConvertButton];
+ }
+@@ -1143,6 +1550,7 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+ }
+ 
+ - (BOOL)isWorn {
++    if (_saved.gift.local) return [_saved.gift.localRecordId isEqual:ExteriaFakeWornGiftId(self.session)];
+     long long worn = [self.session ownPerson].emojiStatusCollectible;
+     return worn && worn == _saved.gift.row.id;
+ }
+@@ -1153,6 +1561,12 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+ 
+ /* the status of the account changes on the server first; the cached own profile is read again so the button shows what is stored */
+ - (void)toggleWorn {
++    if (_saved.gift.local) {
++        if ([self isWorn]) {
++            if (ExteriaFakeSetWornGift(self.session, nil)) [self refreshWearTitle];
++        } else [self presentFakeWear];
++        return;
++    }
+     if (_working) return;
+     [self setWorking:YES];
+     long long target = [self isWorn] ? 0 : _saved.gift.row.id;
+@@ -1171,6 +1585,16 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     }];
+ }
+ 
++- (void)toggleLocalPin {
++    if (_working) return;
++    BOOL pinned = NO;
++    if (!ExteriaFakeTogglePin(self.session, _saved.gift, &pinned)) {
++        ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.pin.full", nil));
++        return;
++    }
++    [self finishWithError:nil leave:YES];
++}
++
+ /* the server takes the whole list of pinned gifts, so the new list is the current one with this gift added in front or taken out */
+ - (void)togglePinned {
+     if (_working) return;
+@@ -1223,7 +1647,45 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+            action:NSLocalizedString(@"gifts.convert.action", nil)];
+ }
+ 
++- (void)presentFakeUpgrade {
++    LarpFakeUpgradeSheet *sheet = [[LarpFakeUpgradeSheet alloc] init];
++    sheet.session = self.session;
++    sheet.saved = _saved;
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    sheet.confirm = ^BOOL(NSDictionary *variant, BOOL withSenderName) {
++        ExteriaGiftDetailController *me = weak.target;
++        return me && ExteriaFakeUpgradeGift(me.session, me->_saved.gift, variant, withSenderName);
++    };
++    sheet.finished = ^{ [(ExteriaGiftDetailController *)weak.target finishWithError:nil leave:YES]; };
++    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
++    if (@available(iOS 16.0,*)) {
++        sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"fake-upgrade" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(622,context.maximumDetentValue); }]];
++    }
++    [self presentViewController:sheet animated:YES completion:nil];
++    [sheet release];
++}
++
++- (void)presentFakeWear {
++    LarpFakeWearSheet *sheet = [[LarpFakeWearSheet alloc] init];
++    sheet.session = self.session;
++    sheet.saved = _saved;
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    sheet.confirm = ^{
++        ExteriaGiftDetailController *me = weak.target;
++        return me && ExteriaFakeSetWornGift(me.session, me->_saved.gift);
++    };
++    sheet.finished = ^{ [(ExteriaGiftDetailController *)weak.target refreshWearTitle]; };
++    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
++    if (@available(iOS 16.0,*)) {
++        sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"fake-wear" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(622,context.maximumDetentValue); }]];
++    }
++    [self presentViewController:sheet animated:YES completion:nil];
++    [sheet release];
++}
++
+ - (void)askUpgrade {
++    ExteriaStarGift *gift = _saved.gift;
++    if (gift.local && !gift.unique) { [self presentFakeUpgrade]; return; }
+     NSString *message = _saved.upgradeStars > 0 ? [NSString stringWithFormat:NSLocalizedString(@"gifts.upgrade.confirm", nil), ExteriaStarsText(_saved.upgradeStars)]
+                                                 : NSLocalizedString(@"gifts.upgrade.free", nil);
+     [self confirm:message tag:ExteriaDetailAlertUpgrade action:NSLocalizedString(@"gifts.upgrade", nil)];
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 654030e..2550d69 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -197,6 +197,7 @@ static NSString *day_text(const exteria_work_hours *hours, int day, int offset,
+     UIButton *_decorate;
+     UILabel *_cardDecoration;
+     UIImageView *_ownedGiftDecoration;
++    NSMutableArray *_walletDecalViews;
+     ExteriaMediaCache *_decorationMedia;
+     NSUInteger _ownedGiftGeneration, _ownedGiftPickerGeneration;
+     BOOL _ownedGiftPickerLoading;
+@@ -429,6 +430,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)dealloc {
++    [_walletDecalViews release];
+     [_backdropBlur release];
+     [_weak clear];
+     [_weak release];
+@@ -659,6 +661,29 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [self setNeedsLayout];
+ }
+ 
++static NSString *LarpWalletMultiKey(NSString *key) { return [key stringByAppendingString:@".multi"]; }
++
++static NSArray *LarpWalletDecalEntries(NSString *key) {
++    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:LarpWalletMultiKey(key)];
++    NSMutableArray *entries = [NSMutableArray array];
++    if (!raw.length) return entries;
++    for (NSString *part in [raw componentsSeparatedByString:@","]) {
++        NSArray *pair = [part componentsSeparatedByString:@"@"];
++        if (pair.count != 2 || ![(NSString *)pair[0] length]) continue;
++        NSInteger slot = [pair[1] integerValue];
++        if (slot < 0 || slot > 3) continue;
++        [entries addObject:@{@"id":pair[0], @"slot":@(slot)}];
++    }
++    return entries;
++}
++
++static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
++    NSMutableArray *parts = [NSMutableArray array];
++    for (NSDictionary *entry in entries) [parts addObject:[NSString stringWithFormat:@"%@@%@", entry[@"id"], entry[@"slot"]]];
++    [[NSUserDefaults standardUserDefaults] setObject:[parts componentsJoinedByString:@","] forKey:LarpWalletMultiKey(key)];
++    ExteriaDefaultsSaveSoon();
++}
++
+ - (BOOL)validOwnedGiftRequest:(NSString *)key generation:(NSUInteger)generation giftID:(long long)giftID {
+     return !_closing && self.window && generation == _ownedGiftGeneration &&
+         [[self walletDecorationKey] isEqualToString:key] && LarpWalletOwnedGiftID(key) == giftID;
+@@ -786,6 +811,76 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     return !_sample || (_session && LarpPremiumEnabled(_session));
+ }
+ 
++- (void)refreshWalletDecals {
++    if (!_walletDecalViews) return;
++    NSString *key = [self walletDecorationKey];
++    NSArray *entries = key ? LarpWalletDecalEntries(key) : @[];
++    NSDictionary *byId = nil;
++    if (entries.count && [self walletDecorationsAllowed]) {
++        long long account = [self walletDecorationAccount];
++        NSMutableDictionary *map = [NSMutableDictionary dictionary];
++        if (account > 0) for (ExteriaSavedGift *saved in ExteriaFakeSavedGiftsForDialog([ExteriaDialog savedMessagesOfUserId:account]))
++            if (saved.gift.localRecordId.length) map[saved.gift.localRecordId] = saved.gift;
++        byId = map;
++    }
++    for (NSUInteger i = 0; i < _walletDecalViews.count; i++) {
++        UIImageView *view = _walletDecalViews[i];
++        view.image = nil;
++        view.hidden = YES;
++        for (NSDictionary *entry in entries) {
++            if ([entry[@"slot"] intValue] != (NSInteger)i) continue;
++            ExteriaStarGift *gift = byId[entry[@"id"]];
++            UIImage *image = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 160) : (gift.localArtwork ? ExteriaDecodeImage(gift.localArtwork, 160) : nil);
++            view.image = image;
++            view.hidden = !image;
++            break;
++        }
++    }
++    [self setNeedsLayout];
++}
++
++- (void)showLocalGiftDecalPicker {
++    NSString *key = [self walletDecorationKey];
++    long long account = [self walletDecorationAccount];
++    if (!key || account <= 0 || !self.window || _closing) return;
++    NSArray *savedGifts = ExteriaFakeSavedGiftsForDialog([ExteriaDialog savedMessagesOfUserId:account]);
++    NSMutableArray *eligible = [NSMutableArray array], *choices = [NSMutableArray array];
++    for (ExteriaSavedGift *saved in savedGifts) {
++        if (!saved.gift.localRecordId.length) continue;
++        [eligible addObject:saved];
++        NSString *title = saved.gift.number > 0 ? [NSString stringWithFormat:@"%@ #%d", saved.gift.title, (int)saved.gift.number] : saved.gift.title;
++        BOOL selected = NO;
++        for (NSDictionary *entry in LarpWalletDecalEntries(key)) if ([entry[@"id"] isEqual:saved.gift.localRecordId]) selected = YES;
++        [choices addObject:selected ? [@"✓ " stringByAppendingString:title] : title];
++    }
++    NSString *message = eligible.count ? NSLocalizedString(@"gram.decoration.note", nil) : NSLocalizedString(@"gram.decoration.gifts.empty", nil);
++    ExteriaWeakReference *weak = _weak;
++    [ExteriaSheet presentInView:self title:NSLocalizedString(@"gram.decoration.gifts", nil)
++        message:message options:choices destructive:nil cancelTitle:NSLocalizedString(@"picker.cancel", nil) handler:^(NSUInteger index) {
++            ExteriaDetailSheet *sheet = weak.target;
++            if (!sheet || !sheet.window || sheet->_closing || index >= eligible.count) return;
++            if (![[sheet walletDecorationKey] isEqualToString:key]) return;
++            NSString *recordId = [eligible[index] gift].localRecordId;
++            NSMutableArray *entries = [[LarpWalletDecalEntries(key) mutableCopy] autorelease];
++            NSDictionary *found = nil;
++            for (NSDictionary *entry in entries) if ([entry[@"id"] isEqual:recordId]) found = entry;
++            if (found) [entries removeObject:found];
++            else {
++                if (entries.count >= 4) {
++                    ExteriaShowNotice(nil, ExteriaLarpText(@"Card is full", @"Картка переповнена"));
++                    return;
++                }
++                NSMutableSet *used = [NSMutableSet set];
++                for (NSDictionary *entry in entries) [used addObject:entry[@"slot"]];
++                NSInteger slot = 0;
++                while ([used containsObject:@(slot)]) slot++;
++                [entries addObject:@{@"id":recordId, @"slot":@(slot)}];
++            }
++            LarpWalletSaveDecalEntries(key, entries);
++            [sheet refreshWalletDecals];
++    }];
++}
++
+ - (void)chooseWalletDecoration {
+     NSString *key = [self walletDecorationKey];
+     if (![self walletDecorationsAllowed] || !key || !self.window || _closing) return;
+@@ -803,6 +898,10 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+             ExteriaDetailSheet *sheet = weak.target;
+             if (!sheet || !sheet.window || sheet->_closing ||
+                 ![[sheet walletDecorationKey] isEqualToString:key]) return;
++            if (index == presets.count && ExteriaFakeGiftsEnabled(sheet->_session)) {
++                [sheet showLocalGiftDecalPicker];
++                return;
++            }
+             if (index == presets.count && sheet->_decorationMedia) {
+                 [sheet showOwnedGiftPage:nil seen:[NSSet setWithObject:@""]];
+                 return;
+@@ -845,8 +944,20 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _ownedGiftDecoration.accessibilityLabel = NSLocalizedString(@"gram.decoration.gifts",nil);
+     _ownedGiftDecoration.userInteractionEnabled = NO;
+     [_card addSubview:_ownedGiftDecoration];
++    _walletDecalViews = [[NSMutableArray alloc] init];
++    for (NSUInteger i = 0; i < 4; i++) {
++        UIImageView *decal = [[[UIImageView alloc] init] autorelease];
++        decal.contentMode = UIViewContentModeScaleAspectFit;
++        decal.clipsToBounds = YES;
++        decal.isAccessibilityElement = NO;
++        decal.userInteractionEnabled = NO;
++        decal.hidden = YES;
++        [_card addSubview:decal];
++        [_walletDecalViews addObject:decal];
++    }
+     [self refreshWalletDecoration];
+     [self restoreWalletOwnedGift];
++    [self refreshWalletDecals];
+ }
+ 
+ - (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {
+@@ -1234,6 +1345,12 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+             CGFloat side = MIN(64,CGRectGetMinY(_balance.frame)-8);
+             _ownedGiftDecoration.frame = CGRectMake(_decalPosition == 1 ? 16 : _decalPosition == 2 ? (inner-side)/2 : inner-side-44,4,side,side);
+         }
++        for (NSUInteger i = 0; i < _walletDecalViews.count; i++) {
++            UIView *decal = _walletDecalViews[i];
++            CGFloat decalX = i == 1 || i == 3 ? inner - 68 : 14;
++            CGFloat decalY = i >= 2 ? height - 68 : 10;
++            decal.frame = CGRectMake(decalX, decalY, 54, 54);
++        }
+         _cardDecoration.font = [UIFont systemFontOfSize:MAX(10, decorSide * 0.86)];
+         _unit.frame = CGRectMake(CGRectGetMaxX(_balance.frame) + valueGap, _balance.frame.origin.y, unitWidth, 36);
+         _glint.frame = _unit.frame;
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 010346c..4f40a68 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -66,3 +66,20 @@ id ExteriaFakeSavedGiftWithRecordId(NSString *identifier, BOOL asRecipient);
+ NSArray *ExteriaFakeChatGiftsForDialog(ExteriaDialog *owner);
+ /* tinted pattern symbol of a local gift, decoded from its stored PNG */
+ UIImage *ExteriaFakeGiftSymbol(ExteriaStarGift *gift);
++/* upgrade a saved local gift to a unique collectible: variant dictionaries carry
++   model/pattern/backdrop names, permilles (modelPermille/patternPermille/backdropPermille)
++   and backdropCenter/backdropEdge/backdropPattern colors */
++NSArray *ExteriaFakeUpgradePool(ExteriaSession *session, ExteriaStarGift *gift);
++BOOL ExteriaFakeUpgradeGift(ExteriaSession *session, ExteriaStarGift *gift, NSDictionary *variant, BOOL withSenderName);
++/* local pinning of own saved gifts (max 6), persisted on the record itself */
++BOOL ExteriaFakeGiftPinned(ExteriaSession *session, ExteriaStarGift *gift);
++BOOL ExteriaFakeTogglePin(ExteriaSession *session, ExteriaStarGift *gift, BOOL *pinnedOut);
++NSArray *ExteriaFakePinnedGifts(ExteriaSession *session);
++/* the worn local collectible shown on the own profile, nil when unworn */
++NSString *ExteriaFakeWornGiftId(ExteriaSession *session);
++BOOL ExteriaFakeSetWornGift(ExteriaSession *session, ExteriaStarGift *gift);
++/* display-only identity overrides for the own profile; empty clears */
++NSString *ExteriaFakeUsername(ExteriaSession *session);
++NSString *ExteriaFakePhone(ExteriaSession *session);
++BOOL ExteriaFakeSetUsername(ExteriaSession *session, NSString *username);
++BOOL ExteriaFakeSetPhone(ExteriaSession *session, NSString *phone);
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index a470229..99aad41 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -240,6 +240,13 @@ static NSMutableDictionary *VGCleanSnapshot(id candidate) {
+         NSString *clean = VGTrim(value, VGMaxAttribute);
+         if (clean) safe[key] = clean;
+     }
++    for (NSString *key in @[@"modelPermille", @"patternPermille", @"backdropPermille"]) {
++        id value = [entry objectForKey:key];
++        if (VGIsNumber(value)) {
++            long long permille = [value longLongValue];
++            if (permille >= 0 && permille <= 1000) safe[key] = @(permille);
++        }
++    }
+     return safe;
+ }
+ static NSMutableDictionary *VGCleanRecord(id candidate, BOOL nft) {
+@@ -255,6 +262,8 @@ static NSMutableDictionary *VGCleanRecord(id candidate, BOOL nft) {
+     safe[@"date"] = date;
+     if ([item[@"paidInGram"] isEqual:@YES]) safe[@"paidInGram"]=@YES;
+     if ([item[@"anonymous"] isEqual:@YES]) safe[@"anonymous"]=@YES;
++    if ([item[@"pinned"] isEqual:@YES]) safe[@"pinned"]=@YES;
++    if ([item[@"upgraded"] isEqual:@YES]) safe[@"upgraded"]=@YES;
+     if (nft) {
+         NSString *price = VGText([item objectForKey:@"price"]);
+         if (!price.length || price.length > 28 || !exteria_visual_amount(price.UTF8String, 9, 1)) return nil;
+@@ -568,6 +577,228 @@ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSDat
+     state[@"nfts"] = nfts;
+     return VGWrite(session, account, state);
+ }
++/* the upgrade roulette pool: variants already present in the local store,
++   topped up with a small curated set so a plain saved gift can always roll */
++NSArray *ExteriaFakeUpgradePool(ExteriaSession *session, ExteriaStarGift *gift) {
++    NSMutableArray *pool = [NSMutableArray array];
++    NSMutableSet *seen = [NSMutableSet set];
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    NSDictionary *state = VGAccountIsActive(session, account) ? VGRead(session, account) : nil;
++    for (NSString *key in @[@"nfts", @"sent"]) {
++        for (NSDictionary *record in state[key] ?: @[]) {
++            NSString *model = VGText([record objectForKey:@"model"]), *pattern = VGText([record objectForKey:@"symbol"]), *backdrop = VGText([record objectForKey:@"backdrop"]);
++            if (!model.length || !backdrop.length) continue;
++            NSString *identity = [NSString stringWithFormat:@"%@|%@|%@", model, pattern, backdrop];
++            if ([seen containsObject:identity]) continue;
++            [seen addObject:identity];
++            [pool addObject:@{@"model":model, @"pattern":pattern ?: @"", @"backdrop":backdrop,
++                @"modelPermille":@([[record objectForKey:@"modelPermille"] intValue] ?: 20),
++                @"patternPermille":@([[record objectForKey:@"patternPermille"] intValue] ?: 20),
++                @"backdropPermille":@([[record objectForKey:@"backdropPermille"] intValue] ?: 20),
++                @"center":@([[record objectForKey:@"center"] unsignedIntValue] ?: 0x8659aa),
++                @"edge":@([[record objectForKey:@"edge"] unsignedIntValue] ?: 0x382750),
++                @"patternColor":@([[record objectForKey:@"patternColor"] unsignedIntValue] ?: 0xffffff)}];
++        }
++    }
++    NSArray *curated = @[
++        @{@"model":@"Pepemint", @"pattern":@"Garden Pot", @"backdrop":@"Emerald", @"modelPermille":@30, @"patternPermille":@3, @"backdropPermille":@20, @"center":@0x2fbf71, @"edge":@0x14663d, @"patternColor":@0xffffff},
++        @{@"model":@"Frozen", @"pattern":@"Magic Wand", @"backdrop":@"Pacific Cyan", @"modelPermille":@20, @"patternPermille":@2, @"backdropPermille":@15, @"center":@0x2fb9c9, @"edge":@0x0e6b7a, @"patternColor":@0xffffff},
++        @{@"model":@"Golden", @"pattern":@"Jingle Bell", @"backdrop":@"Golden Hour", @"modelPermille":@5, @"patternPermille":@24, @"backdropPermille":@6, @"center":@0xffc94d, @"edge":@0xb07a1e, @"patternColor":@0xffffff},
++        @{@"model":@"Rainbow", @"pattern":@"Phoenix", @"backdrop":@"Sunset", @"modelPermille":@3, @"patternPermille":@8, @"backdropPermille":@12, @"center":@0xff8a5c, @"edge":@0xb84a2a, @"patternColor":@0xffffff},
++        @{@"model":@"Sakura", @"pattern":@"Butterfly", @"backdrop":@"Royal Violet", @"modelPermille":@18, @"patternPermille":@14, @"backdropPermille":@8, @"center":@0x9a6bff, @"edge":@0x5a35b8, @"patternColor":@0xf0dcff},
++        @{@"model":@"Midnight", @"pattern":@"Moon Star", @"backdrop":@"Crimson", @"modelPermille":@9, @"patternPermille":@11, @"backdropPermille":@10, @"center":@0xe5484d, @"edge":@0x8f1d22, @"patternColor":@0xffffff},
++        @{@"model":@"Classic", @"pattern":@"Heart", @"backdrop":@"Meadow", @"modelPermille":@120, @"patternPermille":@60, @"backdropPermille":@80, @"center":@0x7ac74f, @"edge":@0x3d7a1e, @"patternColor":@0xffffff},
++        @{@"model":@"Arctic", @"pattern":@"Snowflake", @"backdrop":@"Glacier", @"modelPermille":@25, @"patternPermille":@16, @"backdropPermille":@22, @"center":@0x9fd8ef, @"edge":@0x3d7ea6, @"patternColor":@0xffffff}
++    ];
++    for (NSDictionary *entry in curated) {
++        if (pool.count >= 24) break;
++        NSString *identity = [NSString stringWithFormat:@"%@|%@|%@", entry[@"model"], entry[@"pattern"], entry[@"backdrop"]];
++        if ([seen containsObject:identity]) continue;
++        [seen addObject:identity];
++        [pool addObject:entry];
++    }
++    return pool;
++}
++
++static NSMutableDictionary *VGMutableRecordCopy(NSMutableDictionary *state, NSString *identifier, BOOL *inNfts) {
++    for (NSString *key in @[@"nfts", @"sent"]) {
++        NSUInteger index = 0;
++        for (NSDictionary *record in state[key] ?: @[]) {
++            if ([record[@"id"] isEqual:identifier]) {
++                if (inNfts) *inNfts = [key isEqualToString:@"nfts"];
++                return [[record mutableCopy] autorelease];
++            }
++            index++;
++        }
++    }
++    return nil;
++}
++
++BOOL ExteriaFakeUpgradeGift(ExteriaSession *session, ExteriaStarGift *gift, NSDictionary *variant, BOOL withSenderName) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return NO;
++    if (!gift.local || !gift.localRecordId.length || gift.unique) return NO;
++    NSString *model = VGClip([variant objectForKey:@"model"], VGMaxAttribute), *pattern = VGClip([variant objectForKey:@"pattern"], VGMaxAttribute), *backdrop = VGClip([variant objectForKey:@"backdrop"], VGMaxAttribute);
++    if (!model.length || !backdrop.length) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    BOOL inNfts = NO;
++    NSMutableDictionary *record = VGMutableRecordCopy(state, gift.localRecordId, &inNfts);
++    if (!record) return NO;
++    long long cost = 25;
++    if (VGModeEnabled(VGReadModes(session,account),VGModeStars)) {
++        long long available = LarpLocalStars(session);
++        if (available < cost) return NO;
++        state[@"starUnits"] = @(available-cost);
++    } else {
++        long long available = VGGramUnits(state);
++        if (available < cost*VGUnitsPerGram) return NO;
++        state[@"gram"] = VGFormatUnits(available-cost*VGUnitsPerGram);
++    }
++    int32_t number = 1;
++    for (NSString *key in @[@"nfts", @"sent"]) for (NSDictionary *item in state[key] ?: @[]) {
++        if ([item[@"unique"] isEqual:@YES] && [item[@"title"] isEqual:record[@"title"]])
++            number = MAX(number, [[item objectForKey:@"number"] intValue] + 1);
++    }
++    record[@"unique"] = @YES;
++    record[@"upgraded"] = @YES;
++    record[@"number"] = [NSString stringWithFormat:@"%d", (int)number];
++    record[@"model"] = model;
++    record[@"symbol"] = pattern ?: @"";
++    record[@"backdrop"] = backdrop;
++    record[@"modelPermille"] = @([variant[@"modelPermille"] intValue]);
++    record[@"patternPermille"] = @([variant[@"patternPermille"] intValue]);
++    record[@"backdropPermille"] = @([variant[@"backdropPermille"] intValue]);
++    record[@"center"] = variant[@"center"] ?: @0x8659aa;
++    record[@"edge"] = variant[@"edge"] ?: @0x382750;
++    record[@"patternColor"] = variant[@"patternColor"] ?: @0xffffff;
++    record[@"hasGround"] = @YES;
++    if (withSenderName) [record removeObjectForKey:@"anonymous"];
++    else record[@"anonymous"] = @YES;
++    NSString *arrayKey = inNfts ? @"nfts" : @"sent";
++    NSMutableArray *items = [NSMutableArray arrayWithArray:state[arrayKey] ?: @[]];
++    for (NSUInteger i = 0; i < items.count; i++) {
++        if ([items[i][@"id"] isEqual:gift.localRecordId]) { [items replaceObjectAtIndex:i withObject:record]; break; }
++    }
++    state[arrayKey] = items;
++    return VGWrite(session, account, state);
++}
++
++BOOL ExteriaFakeGiftPinned(ExteriaSession *session, ExteriaStarGift *gift) {
++    if (!gift.localRecordId.length) return NO;
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    NSDictionary *state = VGAccountIsActive(session, account) ? VGRead(session, account) : nil;
++    for (NSString *key in @[@"nfts", @"sent"]) for (NSDictionary *record in state[key] ?: @[])
++        if ([record[@"id"] isEqual:gift.localRecordId]) return VGIsPinned(record);
++    return NO;
++}
++
++BOOL ExteriaFakeTogglePin(ExteriaSession *session, ExteriaStarGift *gift, BOOL *pinnedOut) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return NO;
++    if (!gift.local || !gift.localRecordId.length) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    BOOL inNfts = NO;
++    NSMutableDictionary *record = VGMutableRecordCopy(state, gift.localRecordId, &inNfts);
++    if (!record) return NO;
++    BOOL pinned = VGIsPinned(record);
++    if (!pinned) {
++        NSUInteger count = 0;
++        for (NSString *key in @[@"nfts", @"sent"]) for (NSDictionary *item in state[key] ?: @[]) if (VGIsPinned(item)) count++;
++        if (count >= 6) return NO;
++        record[@"pinned"] = @YES;
++    } else [record removeObjectForKey:@"pinned"];
++    NSString *arrayKey = inNfts ? @"nfts" : @"sent";
++    NSMutableArray *items = [NSMutableArray arrayWithArray:state[arrayKey] ?: @[]];
++    for (NSUInteger i = 0; i < items.count; i++) {
++        if ([items[i][@"id"] isEqual:gift.localRecordId]) { [items replaceObjectAtIndex:i withObject:record]; break; }
++    }
++    state[arrayKey] = items;
++    if (pinnedOut) *pinnedOut = !pinned;
++    return VGWrite(session, account, state);
++}
++
++NSArray *ExteriaFakePinnedGifts(ExteriaSession *session) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return @[];
++    NSDictionary *state = VGRead(session, account);
++    if (!state) return @[];
++    NSMutableArray *result = [NSMutableArray array];
++    NSString *wornId = [state[@"wornGiftId"] isKindOfClass:[NSString class]] ? state[@"wornGiftId"] : nil;
++    ExteriaStarGift *wornGift = nil;
++    for (NSString *key in @[@"nfts", @"sent"]) {
++        for (NSDictionary *record in state[key] ?: @[]) {
++            BOOL pinned = VGIsPinned(record);
++            BOOL worn = wornId.length && [record[@"id"] isEqual:wornId];
++            if (!pinned && !worn) continue;
++            ExteriaStarGift *gift = VGLocalGiftFromRecord(record, account);
++            if (worn) wornGift = gift;
++            else if (result.count < 6) [result addObject:gift];
++        }
++    }
++    if (wornGift) {
++        [result insertObject:wornGift atIndex:0];
++        while (result.count > 6) [result removeLastObject];
++    }
++    return result;
++}
++
++NSString *ExteriaFakeWornGiftId(ExteriaSession *session) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    NSDictionary *state = VGAccountIsActive(session, account) ? VGRead(session, account) : nil;
++    id value = [state objectForKey:@"wornGiftId"];
++    return [value isKindOfClass:[NSString class]] && [(NSString *)value length] ? value : nil;
++}
++
++BOOL ExteriaFakeSetWornGift(ExteriaSession *session, ExteriaStarGift *gift) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account)) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    if (gift.localRecordId.length) state[@"wornGiftId"] = gift.localRecordId;
++    else [state removeObjectForKey:@"wornGiftId"];
++    return VGWrite(session, account, state);
++}
++
++static NSString *VGIdentityString(ExteriaSession *session, NSString *key) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    NSDictionary *state = VGAccountIsActive(session, account) ? VGRead(session, account) : nil;
++    id value = [state objectForKey:key];
++    return [value isKindOfClass:[NSString class]] && [(NSString *)value length] ? value : nil;
++}
++
++NSString *ExteriaFakeUsername(ExteriaSession *session) { return VGIdentityString(session, @"fakeUsername"); }
++NSString *ExteriaFakePhone(ExteriaSession *session) { return VGIdentityString(session, @"fakePhone"); }
++
++BOOL ExteriaFakeSetUsername(ExteriaSession *session, NSString *username) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account)) return NO;
++    NSString *clean = VGTrim(username, 32);
++    while ([clean hasPrefix:@"@"]) clean = [clean substringFromIndex:1];
++    NSMutableCharacterSet *allowed = [[NSCharacterSet alphanumericCharacterSet] mutableCopy];
++    [allowed addCharactersInString:@"_"];
++    if (clean.length && [clean rangeOfCharacterFromSet:[allowed invertedSet]].location != NSNotFound) { [allowed release]; return NO; }
++    [allowed release];
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    if (clean.length) state[@"fakeUsername"] = clean;
++    else [state removeObjectForKey:@"fakeUsername"];
++    return VGWrite(session, account, state);
++}
++
++BOOL ExteriaFakeSetPhone(ExteriaSession *session, NSString *phone) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account)) return NO;
++    NSString *clean = VGTrim(phone, 28);
++    if (clean.length && [clean rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"+0123456789() -"] invertedSet]].location != NSNotFound) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    if (clean.length) state[@"fakePhone"] = clean;
++    else [state removeObjectForKey:@"fakePhone"];
++    return VGWrite(session, account, state);
++}
++
+ UIImage *LarpPremiumBox(NSInteger months);
+ UIImage *LarpPremiumBox(NSInteger months) {
+     UIGraphicsBeginImageContextWithOptions(CGSizeMake(96,96),NO,2);
+@@ -665,6 +896,9 @@ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ow
+         row.backdrop_pattern = 0xffffff;
+     }
+     row.backdrop_text = 0xffffff;
++    row.model_permille = [[record objectForKey:@"modelPermille"] intValue];
++    row.pattern_permille = [[record objectForKey:@"patternPermille"] intValue];
++    row.backdrop_permille = [[record objectForKey:@"backdropPermille"] intValue];
+     row.num = [[record objectForKey:@"number"] intValue];
+     row.owner_id = ownerId > 0 && row.unique ? ownerId : 0;
+     snprintf(row.title, sizeof(row.title), "%s", VGText([record objectForKey:@"title"]).UTF8String ?: "");
+@@ -685,8 +919,14 @@ static ExteriaSavedGift *VGSavedGiftFromRecord(NSDictionary *record, long long o
+     if (fromId <= 0) fromId = ownerId;
+     NSString *fromName = VGText([record objectForKey:@"fromName"]);
+     if (!fromName.length) fromName = VGT(@"You", @"Ви");
+-    return [ExteriaSavedGift localSavedGiftWithGift:gift fromId:fromId fromName:fromName
++    ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:fromId fromName:fromName
+                                               date:VGRecordTime(date) note:VGText([record objectForKey:@"note"]) messageId:0];
++    if ([record[@"pinned"] isEqual:@YES]) [saved setValue:@YES forKey:@"pinned"];
++    if (!gift.unique && ![record[@"premium"] boolValue]) {
++        [saved setValue:@YES forKey:@"canUpgrade"];
++        [saved setValue:@(25) forKey:@"upgradeStars"];
++    }
++    return saved;
+ }
+ NSArray *ExteriaFakeGiftableNFTs(ExteriaSession *session) {
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -925,6 +1165,18 @@ UIImage *LarpGramDiamond(CGFloat side) {
+         [owner rebuild];
+     });
+ }
++- (void)editIdentity:(BOOL)phone {
++    ExteriaWeakReference *weak = _weak;
++    NSString *current = phone ? ExteriaFakePhone(_session) : ExteriaFakeUsername(_session);
++    ExteriaPromptText(phone ? VGT(@"Phone number",@"Номер телефону") : VGT(@"Username",@"Ім'я користувача"),
++        VGT(@"Leave empty to use the real one",@"Залиште порожнім, щоб лишити справжній"), current ?: @"", phone ? @"+888 ..." : @"@username", ^(NSString *input) {
++        ExteriaVisualGramController *owner = weak.target;
++        if (!owner) return;
++        BOOL ok = phone ? ExteriaFakeSetPhone(owner->_session, input) : ExteriaFakeSetUsername(owner->_session, input);
++        if (!ok) { ExteriaShowNotice(nil,VGError()); return; }
++        [owner rebuild];
++    });
++}
+ - (void)craftSelection:(NSArray *)ids {
+     NSMutableDictionary *state = VGRead(_session,_account);
+     if (!state || !ExteriaFakeGiftsEnabled(_session)) return;
+@@ -1267,6 +1519,15 @@ static BOOL LarpLaunchModelHasTransparentArt(CGImageRef image) {
+     NSMutableArray *sections = [NSMutableArray array];
+     [sections addObject:[self launchAppearanceSection]];
+     [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Modes", @"Режими") footer:VGNotice() rows:switches]];
++    {
++        NSString *fakeUser = ExteriaFakeUsername(_session), *fakePhone = ExteriaFakePhone(_session);
++        [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Profile",@"Профіль")
++            footer:VGT(@"Shown only on this device. Telegram data is not changed.",@"Показується лише на цьому пристрої. Дані Telegram не змінюються.")
++            rows:@[
++                [ExteriaSettingsRow rowWithTitle:VGT(@"Username",@"Ім'я користувача") subtitle:nil value:fakeUser.length ? [@"@" stringByAppendingString:fakeUser] : VGT(@"Real",@"Реальний") tap:^{ [(ExteriaVisualGramController *)weak.target editIdentity:NO]; }],
++                [ExteriaSettingsRow rowWithTitle:VGT(@"Phone number",@"Номер телефону") subtitle:nil value:fakePhone.length ? fakePhone : VGT(@"Real",@"Реальний") tap:^{ [(ExteriaVisualGramController *)weak.target editIdentity:YES]; }]
++            ]]];
++    }
+     if (VGModeEnabled(modes,VGModeStars)) {
+         NSString *total = [NSNumberFormatter localizedStringFromNumber:@(LarpLocalStars(_session)) numberStyle:NSNumberFormatterDecimalStyle];
+         [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Stars",@"Зірки") footer:nil rows:@[
+diff --git a/tests/python/test_gram_wallet_card_presentation_source.py b/tests/python/test_gram_wallet_card_presentation_source.py
+index 03f03bf..b0da4c0 100644
+--- a/tests/python/test_gram_wallet_card_presentation_source.py
++++ b/tests/python/test_gram_wallet_card_presentation_source.py
+@@ -68,6 +68,8 @@ class WalletCardPresentation(unittest.TestCase):
+         self.assertIn('_decorate.frame = CGRectMake(MAX(10,width-54),titleTop,44,44);', layout)
+         self.assertIn('_decorate.hidden = ![self walletDecorationsAllowed] || !_overview;', layout)
+         self.assertIn('- (BOOL)walletDecorationsAllowed', PROFILE)
++        self.assertIn('showLocalGiftDecalPicker', PROFILE)
++        self.assertIn('refreshWalletDecals', PROFILE)
+         self.assertIn('10 * NSEC_PER_SEC', PROFILE)
+         self.assertIn('_close.hidden = !_overview;', layout)
+         gesture = method('- (BOOL)gestureRecognizer:','- (void)showFrom:')
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 96df872..f3ae536 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -50,6 +50,14 @@ class GiftParticles(unittest.TestCase):
+   self.assertNotIn('money.inlineBadge = [NSString stringWithFormat:@"◆',settings)
+   profile=read("app/features/chats/exteria_profile_controller.m")
+   self.assertIn("fakePremium",profile)
++  self.assertIn("refreshPinnedGiftBubbles",profile)
++  self.assertIn("ExteriaFakeUsername",profile)
++  detail=read("app/features/gifts/exteria_gift_detail_controller.m")
++  self.assertIn("LarpFakeUpgradeSheet",detail)
++  self.assertIn("toggleLocalPin",detail)
++  visual=read("app/features/settings/exteria_visual_gram.m")
++  self.assertIn("ExteriaFakeUpgradePool",visual)
++  self.assertIn("ExteriaFakeSetUsername",visual)
+  def test_price_sparkles_not_diamonds_and_no_currency_change(self):
+   self.assertIn("LarpGiftPriceGlints",G)
+   self.assertIn("larp_gift_badge_glint",G)

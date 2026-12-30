@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V14 deltas.
+# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V15 deltas.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
@@ -44,8 +44,11 @@ assert hashlib.sha256((s/"larpgram-run13.patch").read_bytes()).hexdigest()==lock
 assert lock["run13_source_tree"]=="16885ad20838bd6717cbf4c88a3e04a435eb59e0"
 assert lock["run13_fork_commit"]=="328b7ab7e4e4802502bad9aefe561d603896e7da"
 assert hashlib.sha256((s/"larpgram-run14.patch").read_bytes()).hexdigest()==lock["run14_patch_sha256"]
-assert lock["run14_source_tree"]==lock["source_tree"]
-assert lock["run14_fork_commit"]==lock["fork_commit"]
+assert lock["run14_source_tree"]=="b812d0e5a2ac4ee3ad2815290c68f86f84da1a29"
+assert lock["run14_fork_commit"]=="dd977f2f12c13fa69f524b4d8c243fdfc453a7d6"
+assert hashlib.sha256((s/"larpgram-run15.patch").read_bytes()).hexdigest()==lock["run15_patch_sha256"]
+assert lock["run15_source_tree"]==lock["source_tree"]
+assert lock["run15_fork_commit"]==lock["fork_commit"]
 print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
@@ -118,9 +121,15 @@ v13_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.
 test "$v13_commit" = 328b7ab7e4e4802502bad9aefe561d603896e7da
 git -C "$dest" apply --index --check "$base/larpgram-run14.patch"
 git -C "$dest" apply --index "$base/larpgram-run14.patch"
+v14_tree="$(git -C "$dest" write-tree)"
+test "$v14_tree" = b812d0e5a2ac4ee3ad2815290c68f86f84da1a29
+v14_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$v14_tree" -p "$upstream")"
+test "$v14_commit" = dd977f2f12c13fa69f524b4d8c243fdfc453a7d6
+git -C "$dest" apply --index --check "$base/larpgram-run15.patch"
+git -C "$dest" apply --index "$base/larpgram-run15.patch"
 test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
 git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 fork source $actual"
+echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 $v14_commit, V15 fork source $actual"

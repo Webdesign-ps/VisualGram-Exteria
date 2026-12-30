@@ -15,7 +15,7 @@ export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # No dynamic provider IDs enter a shell path or command. Enforce the immutable
-# parent and exactly the reviewed LarpGram V21 build files, with no other repository changes.
+# parent and exactly the reviewed LarpGram V22 build files, with no other repository changes.
 [[ "${CM_BRANCH-}" == main && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
 [[ -n "${CM_BUILD_STARTED_BY-}" ]]
 case "${CM_WORKFLOW_NAME-}" in
@@ -30,18 +30,18 @@ cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
 root="$(pwd -P)"
 PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; metadata()'
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
-parent=00fec7c6d8a81edf954d8d7ac5551519234259f1
+parent=e1b483ca3ba395ab10b8431074c14be1201557fe
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run21.patch\nM\tstock/native_preflight.py\nM\tstock/source-lock.json' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run22.patch\nM\tstock/source-lock.json' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' '557d88ba814f2b6016732c25db2924c7d3da2b2b33b46f35032424d4a6456973' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' 'd8c20ca91a5d631d5fab910e0ecae5593169d904af5d2e31e6f5a294a6617b0c' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="8d8bb4072fdb3bf0bf105fbddf1f79d4cb93b73c"
-assert v["source_tree"]=="7306db358ac4960c7a1ac3f10d5d222f8b2bbdab"
+assert v["fork_commit"]=="1750a2dc8e230d04379bf2e24c694bd38fed8bdf"
+assert v["source_tree"]=="d8eb6adf6c5078575a6817a117baba5c21b9b779"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -125,7 +125,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
                       "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
                     stage=package
                     if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                        VISUALGRAM_AUDITED_SOURCE_SHA=8d8bb4072fdb3bf0bf105fbddf1f79d4cb93b73c \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=1750a2dc8e230d04379bf2e24c694bd38fed8bdf \
                         bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
                         result=success
                     fi

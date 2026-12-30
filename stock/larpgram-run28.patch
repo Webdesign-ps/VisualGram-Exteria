@@ -1,0 +1,13 @@
+diff --git a/app/features/chats/exteria_filter_bar.m b/app/features/chats/exteria_filter_bar.m
+index 703ae37..e8e9899 100644
+--- a/app/features/chats/exteria_filter_bar.m
++++ b/app/features/chats/exteria_filter_bar.m
+@@ -242,7 +242,7 @@
+ 
+ - (void)setGraySelection:(BOOL)gray {
+     _graySelection = gray;
+-    if (_selection) _selection.backgroundColor = gray ? [UIColor colorWithWhite:ExteriaThemeIsDark() ? 1 : 0 alpha:ExteriaThemeIsDark() ? 0.13 : 0.08]
++    if (_selection) _selection.backgroundColor = gray ? [UIColor colorWithWhite:(ExteriaThemeIsDark() ? 1 : 0) alpha:(ExteriaThemeIsDark() ? 0.13 : 0.08)]
+         : [ExteriaColorAccent() colorWithAlphaComponent:ExteriaThemeIsDark() ? 0.22 : 0.12];
+     for (ExteriaChip *chip in _chips) [chip setGrayActive:gray];
+ }

@@ -1,0 +1,316 @@
+diff --git a/app/features/chats/exteria_list_controller.m b/app/features/chats/exteria_list_controller.m
+index 765590b..2ec3564 100644
+--- a/app/features/chats/exteria_list_controller.m
++++ b/app/features/chats/exteria_list_controller.m
+@@ -1,5 +1,7 @@
+ #import "exteria_list_controller.h"
+ 
++#import <QuartzCore/QuartzCore.h>
++
+ #import "exteria_bar_button.h"
+ #import "exteria_connecting_label.h"
+ #import "exteria_geometry.h"
+@@ -22,6 +24,7 @@
+     CGFloat _bottomInset;
+     ExteriaWaveBackgroundView *_backdrop;
+     UIView *_barShade;
++    CAGradientLayer *_barGradient;
+     UIView *_titleSurface;
+     ExteriaConnectingLabel *_titleLabel;
+     UILabel *_subtitleLabel;
+@@ -75,6 +78,7 @@
+     [_heading release];
+     [_backdrop release];
+     [_titleSurface release];
++    [_barGradient release];
+     [_barShade release];
+     [_titleLabel release];
+     [_subtitleLabel release];
+@@ -185,7 +189,16 @@
+ 
+     if (ExteriaThemeIsApple()) {
+         _barShade.hidden = YES;
+-        ExteriaAppleSurfaceTintedFill(_barShade, 0.80, 0.36);
++        /* a smooth darkening scrim behind the bar instead of a frosted blur:
++           opaque at the top, fully transparent where it fades into the rows */
++        _barShade.backgroundColor = [UIColor clearColor];
++        _barGradient = [[CAGradientLayer alloc] init];
++        _barGradient.colors = [NSArray arrayWithObjects:
++            (id)[ExteriaColorScreen() colorWithAlphaComponent:0.92].CGColor,
++            (id)[ExteriaColorScreen() colorWithAlphaComponent:0.55].CGColor,
++            (id)[ExteriaColorScreen() colorWithAlphaComponent:0.0].CGColor, nil];
++        _barGradient.locations = [NSArray arrayWithObjects:@0.0, @0.55, @1.0, nil];
++        [_barShade.layer addSublayer:_barGradient];
+         _barShade.alpha = 1;
+         _titleSurface = [[UIView alloc] init];
+         _titleSurface.userInteractionEnabled = NO;
+@@ -462,7 +475,8 @@
+     CGRect column = ExteriaContentColumn(size, insets, EXTERIA_COLUMN_LIST);
+     CGFloat left = column.origin.x, edge = CGRectGetMaxX(column);
+     _backdrop.frame = self.view.bounds;
+-    _barShade.frame = CGRectMake(0, 0, size.width, barBottom);
++    _barShade.frame = CGRectMake(0, 0, size.width, barBottom + (_barGradient ? 48 : 0));
++    _barGradient.frame = _barShade.bounds;
+     _titleLabel.font = ExteriaFontBold(ExteriaIsPad() ? 24 : 20);
+     _back.frame = CGRectMake(left, insets.top, 96, BAR_HEIGHT);
+     /* the only page of the right pane of a tablet has no left pane to go back to */
+diff --git a/app/features/chats/exteria_message_cell.m b/app/features/chats/exteria_message_cell.m
+index 0fbe269..fdfe1f2 100644
+--- a/app/features/chats/exteria_message_cell.m
++++ b/app/features/chats/exteria_message_cell.m
+@@ -2023,8 +2023,10 @@ static UIColor *ExteriaNightGradientColor(unsigned step) {
+                 [self.contentView addSubview:_giftService];
+             }
+             _giftService.hidden = NO;
+-            _giftService.text = gift.stars > 0 ? [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for ★ %lld · Local",@"Ви надіслали подарунок за ★ %lld · Локально"),gift.stars] : ExteriaLarpText(@"Premium gift · Local",@"Подарунок Premium · Локально");
+-            if (gift.localGramPrice) _giftService.text = [NSString stringWithFormat:ExteriaLarpText(@"Gift for %lld GRAM · Local",@"Подарунок за %lld GRAM · Локально"),gift.stars];
++            _giftService.text = gift.stars > 0 ? [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for ★ %lld",@"Ви надіслали подарунок за ★ %lld"),gift.stars]
++                : (months ? [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for %@",@"Ви надіслали подарунок за %@"),gift.localPriceText.length ? gift.localPriceText : (months == 3 ? @"17.99 USD" : months == 6 ? @"22.99 USD" : @"39.99 USD")]
++                   : ExteriaLarpText(@"Premium gift",@"Подарунок Premium"));
++            if (gift.localGramPrice) _giftService.text = [NSString stringWithFormat:ExteriaLarpText(@"You sent a gift for %lld GRAM",@"Ви надіслали подарунок за %lld GRAM"),gift.stars];
+             CGFloat w = MIN(item.bubbleFrame.size.width+32,ceil(_giftService.intrinsicContentSize.width)+20);
+             _giftService.frame = CGRectMake(CGRectGetMidX(item.bubbleFrame)-w/2,6,w,23);
+             ExteriaPerson *sender = gift.localSender;
+diff --git a/app/features/chats/exteria_settings_controller.m b/app/features/chats/exteria_settings_controller.m
+index 4b4b660..26a09cf 100644
+--- a/app/features/chats/exteria_settings_controller.m
++++ b/app/features/chats/exteria_settings_controller.m
+@@ -146,7 +146,7 @@ static NSString *LarpAboutTitle(void) { return LarpSettingsText(@"About",@"Пр
+ - (void)showBalance:(NSString *)amount {
+     ExteriaSettingsRow *balance = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolStars tone:ExteriaSettingsToneOrangeBright title:NSLocalizedString(@"gifts.balance",nil) subtitle:nil value:amount tap:nil];
+     long long local = LarpLocalStars(self.account);
+-    NSArray *rows = local < 0 ? @[balance] : @[balance,[ExteriaSettingsRow rowWithTitle:ExteriaLarpText(@"Local Stars",@"Локальні зірки") subtitle:nil value:[NSNumberFormatter localizedStringFromNumber:@(local) numberStyle:NSNumberFormatterDecimalStyle] tap:nil]];
++    NSArray *rows = local < 0 ? @[balance] : @[balance,[ExteriaSettingsRow rowWithTitle:ExteriaLarpText(@"Stars",@"Зірки") subtitle:nil value:[NSNumberFormatter localizedStringFromNumber:@(local) numberStyle:NSNumberFormatterDecimalStyle] tap:nil]];
+     self.sections = @[[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:rows]];
+ }
+ @end
+@@ -682,7 +682,7 @@ static NSString *LarpAboutTitle(void) { return LarpSettingsText(@"About",@"Пр
+                 ExteriaSettingsController *me = weak.target;
+                 if (me) LarpShowRealWallet(me, me->_session, me->_media);
+             }];
+-        if (ExteriaFakeGiftsEnabled(_session)) money.inlineBadge = [NSString stringWithFormat:ExteriaLarpText(@"Local · %@",@"Локально · %@"),ExteriaFakeGramBalance(_session)];
++        if (ExteriaFakeGiftsEnabled(_session)) money.inlineBadge = [NSString stringWithFormat:@"◆ %@",ExteriaFakeGramBalance(_session)];
+         else money.inlineBadge = LarpSettingsText(@"NEW",@"НОВЕ",@"НОВОЕ");
+         [sections addObject:[ExteriaSettingsSection sectionWithHeader:nil footer:nil rows:@[money]]];
+         ExteriaSettingsRow *saved = [ExteriaSettingsRow rowWithSymbol:ExteriaSymbolBookmark tone:ExteriaSettingsToneBlue
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 7df8aca..258d874 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -163,7 +163,7 @@ enum { LarpOwnedGiftPageCap = 64 };
+     _pay.enabled = _available >= 0 && _cost > 0;
+     [_pay addTarget:self action:@selector(refreshPrice) forControlEvents:UIControlEventValueChanged];
+     [scroll addSubview:_pay];
+-    NSString *balance = _available < 0 ? ExteriaLarpText(@"Enable Fake Stars in LarpGram",@"Увімкніть Fake Stars у LarpGram") : [NSString stringWithFormat:ExteriaLarpText(@"Local balance · ★ %lld",@"Локальний баланс · ★ %lld"),_available];
++    NSString *balance = _available < 0 ? ExteriaLarpText(@"Enable Fake Stars in LarpGram",@"Увімкніть Fake Stars у LarpGram") : [NSString stringWithFormat:ExteriaLarpText(@"Balance · ★ %lld",@"Баланс · ★ %lld"),_available];
+     [scroll addSubview:[self label:balance frame:CGRectMake(18,472,w-36,32) size:13]];
+     _send = [UIButton buttonWithType:UIButtonTypeCustom];
+     _send.frame = CGRectMake(22,532,w-44,52); _send.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+@@ -907,7 +907,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 512.0 : 4
+     ExteriaWeakReference *ref = _menuOwner;
+     sheet.confirm = ^BOOL(NSString *note,long long stars) {
+         ExteriaGiftCatalogController *owner = ref.target;
+-        return owner && LarpPresentPremium(owner.session,owner->_dialog,months,owner->_premiumMovies[@(months)],note,stars);
++        return owner && LarpPresentPremium(owner.session,owner->_dialog,months,owner->_premiumMovies[@(months)],note,stars,sheet.price);
+     };
+     sheet.finished = ^{ [(ExteriaGiftCatalogController *)ref.target finishSelection]; };
+     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+@@ -1261,7 +1261,6 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         if (index == _collectibles && !(gift.unique || gift.resaleFloor > 0 || gift.upgradeVariants > 0 || gift.limited || gift.upgradeStars > 0)) continue;
+         [visible addObject:gift];
+         ExteriaGiftTileInfo *tile = ExteriaTileForCatalogGift(gift);
+-        if (gift.local) tile.caption = NSLocalizedString(@"gifts.catalog.local_preview", nil);
+         if (gift.resaleFloor > 0 && !gift.local && (gift.soldOut || index == _collectibles)) {
+             tile.title = nil;
+             tile.caption = nil;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index df58fff..2ade2bd 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -494,7 +494,7 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ 
+ - (NSString *)subtitleText {
+     ExteriaStarGift *gift = _saved.gift;
+-    if (LarpPremiumPreviewMonths(gift)) return ExteriaLarpText(@"Premium · Local",@"Premium · Локально");
++    if (LarpPremiumPreviewMonths(gift)) return ExteriaLarpText(@"Premium",@"Premium");
+     if (gift.unique) return gift.model;
+     return _mine ? NSLocalizedString(@"gifts.detail.mine.note", nil) : nil;
+ }
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 8698b08..7c734c9 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -335,7 +335,6 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _accountAmount = [_balance.text copy];
+     NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
+     _balance.text = [(amount.length ? amount : @"0") stringByReplacingOccurrencesOfString:@"." withString:separator];
+-    _previewLabel.hidden = NO;
+     _usd.hidden = _address.hidden = YES;
+     _holder.hidden = NO;
+     _chip.hidden = _receive == nil;
+@@ -366,7 +365,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         icon.layer.cornerRadius = 18;
+         icon.clipsToBounds = YES;
+         UILabel *label = detail_label(row,ExteriaFontSemibold(14),[UIColor whiteColor]);
+-        label.text = ExteriaLarpText(@"Local top-up",@"Локальне поповнення");
++        label.text = ExteriaLarpText(@"Top-up",@"Поповнення");
+         label.adjustsFontSizeToFitWidth = YES;
+         label.numberOfLines = 1;
+         UILabel *when = detail_label(row,ExteriaFontRegular(12),[UIColor lightGrayColor]);
+@@ -904,7 +903,6 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _usd.textAlignment = ExteriaTextAlignmentLeft;
+     _usd.adjustsFontSizeToFitWidth = YES;
+     _previewLabel = detail_label(_card, ExteriaFontSemibold(11), [UIColor whiteColor]);
+-    _previewLabel.text = NSLocalizedString(@"gram.preview.badge", nil);
+     _previewLabel.textAlignment = ExteriaTextAlignmentLeft;
+     _previewLabel.numberOfLines = 1;
+     _previewLabel.adjustsFontSizeToFitWidth = YES;
+@@ -1673,9 +1671,18 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+     [self updateBalance];
+     NSString *amount = [self practiceAmount];
+     if (!amount || self.hidden) return;
+-    NSString *text = [NSString stringWithFormat:NSLocalizedString(@"gram.preview.balance",nil),amount];
+-    [_gram setAttributedTitle:[[[NSAttributedString alloc] initWithString:text attributes:@{NSFontAttributeName:ExteriaFontSemibold(12),NSForegroundColorAttributeName:ExteriaColorTitle()}] autorelease] forState:UIControlStateNormal];
+-    _gram.accessibilityLabel = text;
++    NSString *title = [NSString stringWithFormat:NSLocalizedString(@"gram.balance",nil),amount];
++    NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:title attributes:@{
++        NSForegroundColorAttributeName:ExteriaColorTitle(), NSFontAttributeName:ExteriaFontSemibold(12)}] autorelease];
++    NSRange diamond = [title rangeOfString:@"💎"];
++    if (diamond.location != NSNotFound && [NSTextAttachment class]) {
++        NSTextAttachment *icon = [[[NSTextAttachment alloc] init] autorelease];
++        icon.image = LarpGramDiamond(11);
++        icon.bounds = CGRectMake(0,-1,11,11);
++        [line replaceCharactersInRange:diamond withAttributedString:[NSAttributedString attributedStringWithAttachment:icon]];
++    }
++    [_gram setAttributedTitle:line forState:UIControlStateNormal];
++    _gram.accessibilityLabel = title;
+ }
+ 
+ - (void)insertHoursInRows:(NSMutableArray *)rows inlineRange:(BOOL)inlineRange {
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index cfe9297..067454c 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -31,7 +31,7 @@ BOOL ExteriaFakeGiftsEnabled(ExteriaSession *session);
+ BOOL LarpPremiumEnabled(ExteriaSession *session);
+ long long LarpLocalStars(ExteriaSession *session);
+ NSArray *LarpGramEntries(ExteriaSession *session);
+-BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation, NSString *note, long long stars);
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation, NSString *note, long long stars, NSString *price);
+ NSInteger LarpPremiumPreviewMonths(ExteriaStarGift *gift);
+ NSString *LarpPremiumPreviewTitle(NSInteger months);
+ NSString *LarpPremiumPreviewNotice(void);
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index 1dffc58..0cc7c87 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -579,7 +579,7 @@ NSString *LarpPremiumPreviewNotice(void) {
+     return VGT(@"Only on this device. No subscription was sent.", @"Лише на цьому пристрої. Підписку не надіслано.");
+ }
+ 
+-BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation, NSString *note, long long stars) {
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation, NSString *note, long long stars, NSString *price) {
+     if (!LarpPremiumEnabled(session) || dialog.peerId <= 0 || dialog.kind != EXTERIA_DIALOG_USER ||
+         (months != 3 && months != 6 && months != 12)) return NO;
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -597,7 +597,7 @@ BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSIntege
+         state[@"starUnits"] = @(available-stars);
+     }
+     NSDictionary *record = @{@"premium":@YES, @"note":VGTrim(note,VGMaxNote) ?: @"", @"peer":@(dialog.peerId), @"date":[NSDate date],
+-        @"id":identifier, @"fromId":@(account), @"title":title, @"catalog":@0, @"stars":@(stars),
++        @"id":identifier, @"fromId":@(account), @"title":title, @"catalog":@0, @"stars":@(stars), @"priceText":VGTrim(price,24) ?: @"",
+         @"animation":packed ?: art, @"poster":art, @"hasGround":@YES, @"unique":@YES,
+         @"center":@0x459e90, @"edge":@0x327b71, @"patternColor":@0xf0dcff};
+     NSMutableArray *sent = [NSMutableArray arrayWithArray:state[@"sent"] ?: @[]];
+@@ -641,6 +641,7 @@ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ow
+                                        poster:[record objectForKey:@"poster"] symbolPNG:[record objectForKey:@"symbolPNG"]];
+     projected.localGramPrice = [record[@"paidInGram"] boolValue];
+     projected.localAnonymous = [record[@"anonymous"] boolValue];
++    projected.localPriceText = VGText([record objectForKey:@"priceText"]);
+     return projected;
+ }
+ static ExteriaSavedGift *VGSavedGiftFromRecord(NSDictionary *record, long long ownerId) {
+@@ -1234,7 +1235,7 @@ static BOOL LarpLaunchModelHasTransparentArt(CGImageRef image) {
+     [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Modes", @"Режими") footer:VGNotice() rows:switches]];
+     if (VGModeEnabled(modes,VGModeStars)) {
+         NSString *total = [NSNumberFormatter localizedStringFromNumber:@(LarpLocalStars(_session)) numberStyle:NSNumberFormatterDecimalStyle];
+-        [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Local Stars",@"Локальні зірки") footer:nil rows:@[
++        [sections addObject:[ExteriaSettingsSection sectionWithHeader:VGT(@"Stars",@"Зірки") footer:nil rows:@[
+             [ExteriaSettingsRow rowWithTitle:VGT(@"Add Stars",@"Додати зірки") subtitle:nil value:total tap:^{ [(ExteriaVisualGramController *)weak.target editStars:NO]; }],
+             [ExteriaSettingsRow rowWithTitle:VGT(@"Remove Stars",@"Відняти зірки") subtitle:nil value:nil tap:^{ [(ExteriaVisualGramController *)weak.target editStars:YES]; }]
+         ]]];
+diff --git a/app/net/exteria_star_gift.h b/app/net/exteria_star_gift.h
+index 3452cb6..87e0d2f 100644
+--- a/app/net/exteria_star_gift.h
++++ b/app/net/exteria_star_gift.h
+@@ -24,6 +24,7 @@
+     ExteriaMedia *_patternSticker;
+     BOOL _local;
+     NSString *_localRecordId;
++    NSString *_localPriceText;
+     NSData *_localArtwork;
+     NSData *_localPoster;
+     NSData *_localSymbol;
+@@ -35,6 +36,7 @@
+ @property (nonatomic, readonly, copy) NSString *localRecordId;
+ @property (nonatomic) BOOL localAnonymous;
+ @property (nonatomic) BOOL localGramPrice;
++@property (nonatomic, retain) NSString *localPriceText;
+ @property (nonatomic, retain) id localSender;
+ @property (nonatomic, readonly, retain) NSData *localArtwork;
+ /* static PNG of the local gift, when one was stored; safe to decode into a UIImage */
+diff --git a/app/net/exteria_star_gift.m b/app/net/exteria_star_gift.m
+index b0b3a56..f80425e 100644
+--- a/app/net/exteria_star_gift.m
++++ b/app/net/exteria_star_gift.m
+@@ -57,6 +57,7 @@ static BOOL ExteriaListingAddressValid(NSString *address) {
+ @synthesize patternSticker = _patternSticker;
+ @synthesize local = _local;
+ @synthesize localRecordId = _localRecordId;
++@synthesize localPriceText = _localPriceText;
+ @synthesize localArtwork = _localArtwork;
+ @synthesize localPoster = _localPoster;
+ @synthesize localSymbol = _localSymbol;
+@@ -99,6 +100,7 @@ static BOOL ExteriaListingAddressValid(NSString *address) {
+     [_patternSticker release];
+     [_localSender release];
+     [_localRecordId release];
++    [_localPriceText release];
+     [_localArtwork release];
+     [_localPoster release];
+     [_localSymbol release];
+diff --git a/tests/python/test_gram_wallet_card_presentation_source.py b/tests/python/test_gram_wallet_card_presentation_source.py
+index 973419a..5df4967 100644
+--- a/tests/python/test_gram_wallet_card_presentation_source.py
++++ b/tests/python/test_gram_wallet_card_presentation_source.py
+@@ -14,7 +14,7 @@ class WalletCardPresentation(unittest.TestCase):
+     def test_local_card_and_profile_are_explicit(self):
+         local = method("- (void)showGiftAmount:", "- (void)returnToAccount")
+         self.assertIn('NSLocalizedString(@"gram.preview.title", nil)', local)
+-        self.assertIn('_previewLabel.hidden = NO;', local)
++        self.assertNotIn('_previewLabel.hidden = NO;', local)
+         self.assertIn('_usd.hidden = _address.hidden = YES;', local)
+         self.assertIn('_holder.hidden = NO;', local)
+         self.assertIn('_chip.enabled = NO;', local)
+@@ -23,6 +23,8 @@ class WalletCardPresentation(unittest.TestCase):
+         self.assertNotIn('Fake TG Gifts', local)
+         marker = method("- (void)refreshFakeGramDisplay", "- (void)insertHoursInRows")
+         self.assertIn('[self updateBalance];', marker)
++        self.assertIn('NSLocalizedString(@"gram.balance",nil)', marker)
++        self.assertNotIn('gram.preview.balance', marker)
+         self.assertNotIn('ExteriaFakeGramBalance', marker)
+         real = method("- (void)wallet {", "@end")
+         self.assertIn('[sheet showWallet:_wallet session:_session own:_own owner:_owner]', real)
+diff --git a/tests/python/test_v21_attachment_owned_gifts_source.py b/tests/python/test_v21_attachment_owned_gifts_source.py
+index a8937e2..6443301 100644
+--- a/tests/python/test_v21_attachment_owned_gifts_source.py
++++ b/tests/python/test_v21_attachment_owned_gifts_source.py
+@@ -60,7 +60,7 @@ class AttachmentOwnedGifts(unittest.TestCase):
+         self.assertIn("case ExteriaDetailAlertOwnedTransfer: [self finishOwnedTransfer]", alert)
+ 
+     def test_preview_not_mixed_with_authenticated_ownership(self):
+-        self.assertIn('if (gift.local) tile.caption = NSLocalizedString(@"gifts.catalog.local_preview", nil);', catalog)
++        self.assertNotIn('tile.caption = NSLocalizedString(@"gifts.catalog.local_preview", nil);', catalog)
+         for language in ("en", "uk", "ru", "sqmrak"):
+             labels=(root/f"resources/localization/{language}.lproj/Localizable.strings").read_text(encoding="utf-8")
+             self.assertIn('"gifts.catalog.mine" = ', labels)

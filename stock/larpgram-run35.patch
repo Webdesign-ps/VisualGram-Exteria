@@ -1,0 +1,710 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 10babb5..1dd012d 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1675,15 +1675,15 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+ static UIImage *LarpMarketPriceGlyph(void) {
+     static UIImage *cached;
+     if (cached) return cached;
+-    UIGraphicsBeginImageContextWithOptions(CGSizeMake(16,16),NO,0);
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(18,18),NO,0);
+     CGContextRef ctx=UIGraphicsGetCurrentContext();
+     if(ctx) {
+         [[UIColor whiteColor] setStroke];
+-        CGContextSetLineWidth(ctx,1.2); CGContextSetLineCap(ctx,kCGLineCapRound); CGContextSetLineJoin(ctx,kCGLineJoinRound);
+-        CGContextStrokeEllipseInRect(ctx,CGRectMake(1,1,14,14));
+-        CGContextMoveToPoint(ctx,8,4); CGContextAddLineToPoint(ctx,8,12);
+-        CGContextMoveToPoint(ctx,5.8,6.2); CGContextAddLineToPoint(ctx,8,4); CGContextAddLineToPoint(ctx,10.2,6.2);
+-        CGContextMoveToPoint(ctx,5.8,9.8); CGContextAddLineToPoint(ctx,8,12); CGContextAddLineToPoint(ctx,10.2,9.8);
++        CGContextSetLineWidth(ctx,1.4); CGContextSetLineCap(ctx,kCGLineCapRound); CGContextSetLineJoin(ctx,kCGLineJoinRound);
++        CGContextStrokeEllipseInRect(ctx,CGRectMake(1.5,1.5,15,15));
++        CGContextMoveToPoint(ctx,9,4.5); CGContextAddLineToPoint(ctx,9,13.5);
++        CGContextMoveToPoint(ctx,6.5,7); CGContextAddLineToPoint(ctx,9,4.5); CGContextAddLineToPoint(ctx,11.5,7);
++        CGContextMoveToPoint(ctx,6.5,11); CGContextAddLineToPoint(ctx,9,13.5); CGContextAddLineToPoint(ctx,11.5,11);
+         CGContextStrokePath(ctx);
+     }
+     UIImage *image=UIGraphicsGetImageFromCurrentImageContext();
+@@ -1713,9 +1713,8 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+index];
+         if (!chip || chip.hidden) continue;
+         CGFloat label=ceil([chip.titleLabel.text sizeWithFont:chip.titleLabel.font].width);
+-        CGFloat icon=chip.currentImage?chip.currentImage.size.width+4:0;
+-        CGFloat minimum=label+icon+16;
+-        CGFloat width=ExteriaThemeIsApple()?larp_market_filter_width(_chips.bounds.size.width,(unsigned)index,minimum):minimum;
++        CGFloat icon=chip.currentImage?chip.currentImage.size.width+6:0;
++        CGFloat width=label+icon+28;
+         chip.frame=CGRectMake(x,y,width,LARP_MARKET_FILTER_HEIGHT);
+         x+=width+LARP_MARKET_FILTER_GAP;
+     }
+@@ -1753,7 +1752,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             if (i==0&&_sortMode==0) icon=LarpMarketPriceGlyph();
+             else if (@available(iOS 13.0,*)) {
+                 NSString *symbol=i?@"chevron.up.chevron.down":(_sortMode==1?@"calendar":@"number");
+-                icon=[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:i?11:14 weight:UIImageSymbolWeightMedium]];
++                icon=[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:i?12:15 weight:UIImageSymbolWeightMedium]];
+             }
+             if (@available(iOS 14.0,*)) {
+                 UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+@@ -1964,6 +1963,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:0 fromName:nil date:0 note:nil messageId:0];
+         ExteriaGiftDetailController *detail = [[[ExteriaGiftDetailController alloc] initWithSession:self.session gift:saved mine:NO avatars:self.avatars media:self.media] autorelease];
+         detail.larpListing = YES;
++        detail.folderDialog = _dialog;
+         detail.larpPreferredCurrencies = _currencies;
+         ExteriaWeakReference *parent = _menuOwner;
+         detail.changedHandler = ^{
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index cabb360..3197193 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -30,6 +30,8 @@
+ #import "exteria_user_profile_controller.h"
+ #import "exteria_time.h"
+ #import "exteria_session_profile.h"
++#import "exteria_avatar_view.h"
++#import "exteria_wallpaper.h"
+ #include <math.h>
+ 
+ #define STICKER_SIDE 120.0
+@@ -636,6 +638,384 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+ 
+ @end
+ 
++/* NFT buy-and-send flow: chat preview with a message, then payment confirmation */
++@interface LarpFakeTransferSheet : UIViewController <UITextFieldDelegate>
++@property (nonatomic, retain) ExteriaSession *session;
++@property (nonatomic, retain) ExteriaSavedGift *saved;
++@property (nonatomic, retain) ExteriaDialog *dialog;
++@property (nonatomic, retain) ExteriaAvatarCache *avatars;
++@property (nonatomic, retain) ExteriaMediaCache *media;
++@property (nonatomic, copy) BOOL (^confirm)(BOOL payStars, NSString *note, BOOL hideName, NSData *animation, NSData *poster, NSData *symbolPNG);
++@property (nonatomic, copy) void (^finished)(void);
++@end
++
++@interface LarpFakeTransferSheet () {
++    UIView *_paymentOverlay;
++    UIView *_paymentCard;
++    UILabel *_balancePill;
++    UILabel *_paymentBody;
++    UIButton *_buyButton, *_starsTab, *_gramsTab, *_publicButton;
++    UITextField *_input;
++    UILabel *_bubbleText;
++    UIImageView *_poster;
++    NSData *_animation, *_posterData, *_symbolData;
++    BOOL _payStars;
++    BOOL _isPublic;
++}
++@end
++
++@implementation LarpFakeTransferSheet
++
++@synthesize session = _session;
++@synthesize saved = _saved;
++@synthesize dialog = _dialog;
++@synthesize avatars = _avatars;
++@synthesize media = _media;
++@synthesize confirm = _confirm;
++@synthesize finished = _finished;
++
++- (void)dealloc {
++    [_paymentOverlay release];
++    [_paymentCard release];
++    [_balancePill release];
++    [_paymentBody release];
++    [_buyButton release];
++    [_starsTab release];
++    [_gramsTab release];
++    [_publicButton release];
++    [_input release];
++    [_bubbleText release];
++    [_poster release];
++    [_animation release];
++    [_posterData release];
++    [_symbolData release];
++    [_session release];
++    [_saved release];
++    [_dialog release];
++    [_avatars release];
++    [_media release];
++    [_confirm release];
++    [_finished release];
++    [super dealloc];
++}
++
++- (NSString *)giftTitle {
++    ExteriaStarGift *gift = _saved.gift;
++    return gift.number > 0 ? [NSString stringWithFormat:@"%@ #%d", gift.title, (int)gift.number] : gift.title;
++}
++
++- (NSString *)priceText:(BOOL)stars {
++    ExteriaStarGift *gift = _saved.gift;
++    if (stars) return [NSString stringWithFormat:@"%lld %@", gift.stars, ExteriaLarpText(@"Stars", @"зірок")];
++    return [ExteriaListingGramPrice(gift.gramPrice) stringByAppendingString:ExteriaLarpText(@" Grams", @" Grams")];
++}
++
++- (void)refreshPayment {
++    ExteriaStarGift *gift = _saved.gift;
++    _starsTab.backgroundColor = _payStars ? [UIColor colorWithWhite:1 alpha:.18] : [UIColor clearColor];
++    _gramsTab.backgroundColor = !_payStars ? [UIColor colorWithWhite:1 alpha:.18] : [UIColor clearColor];
++    _starsTab.enabled = gift.stars > 0;
++    _gramsTab.enabled = gift.gramPrice > 0;
++    _starsTab.alpha = gift.stars > 0 ? 1 : .4;
++    _gramsTab.alpha = gift.gramPrice > 0 ? 1 : .4;
++    NSString *price = [self priceText:_payStars];
++    if (_payStars) {
++        long long balance = LarpLocalStars(_session);
++        _balancePill.text = balance >= 0 ? [NSString stringWithFormat:@"★ %@", [NSNumberFormatter localizedStringFromNumber:@(balance) numberStyle:NSNumberFormatterDecimalStyle]] : @"★ —";
++    } else {
++        _balancePill.text = [@"◆ " stringByAppendingString:ExteriaFakeGramBalance(_session)];
++    }
++    NSString *name = _dialog.title.length ? _dialog.title : ExteriaLarpText(@"the recipient", @"одержувача");
++    _paymentBody.text = [NSString stringWithFormat:ExteriaLarpText(@"Do you really want to buy %@ for %@ and gift it to %@?", @"Ви справді хочете купити %@ за %@ і подарувати %@?"), [self giftTitle], price, name];
++    [_buyButton setTitle:[NSString stringWithFormat:ExteriaLarpText(@"Buy for %@", @"Купити за %@"), price] forState:UIControlStateNormal];
++}
++
++- (void)tabTapped:(UIButton *)sender {
++    _payStars = sender == _starsTab;
++    [self refreshPayment];
++}
++
++- (void)publicTapped {
++    _isPublic = !_isPublic;
++    [_publicButton setTitle:_isPublic ? @"✓" : @"" forState:UIControlStateNormal];
++}
++
++- (void)closeTapped {
++    [self dismissViewControllerAnimated:YES completion:nil];
++}
++
++- (void)cancelPayment {
++    _paymentOverlay.hidden = YES;
++}
++
++- (void)showPayment {
++    [_input resignFirstResponder];
++    _paymentOverlay.hidden = NO;
++    [self refreshPayment];
++}
++
++- (void)buyTapped {
++    ExteriaStarGift *gift = _saved.gift;
++    if (_payStars) {
++        if (gift.stars <= 0 || LarpLocalStars(_session) < gift.stars) {
++            ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
++            return;
++        }
++    } else if (gift.gramPrice <= 0 || !LarpFakeGramAtLeast(_session, gift.gramPrice)) {
++        ExteriaGiftAlert(nil, ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі"));
++        return;
++    }
++    if (!_animation.length) {
++        ExteriaGiftAlert(nil, ExteriaLarpText(@"Loading gift artwork…", @"Завантаження подарунка…"));
++        return;
++    }
++    NSString *note = [_input.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++    BOOL ok = _confirm ? _confirm(_payStars, note, !_isPublic, _animation, _posterData, _symbolData) : NO;
++    if (!ok) {
++        ExteriaGiftAlert(nil, _payStars ? NSLocalizedString(@"gifts.error.balance", nil) : ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі"));
++        return;
++    }
++    void (^done)(void) = _finished ? [[_finished copy] autorelease] : nil;
++    [self dismissViewControllerAnimated:YES completion:^{ if (done) done(); }];
++}
++
++- (void)textFieldChanged:(UITextField *)field {
++    _bubbleText.text = field.text.length ? field.text : ExteriaLarpText(@"Your message…", @"Ваше повідомлення…");
++    _bubbleText.textColor = field.text.length ? [UIColor whiteColor] : [UIColor colorWithWhite:1 alpha:.65];
++}
++
++- (BOOL)textFieldShouldReturn:(UITextField *)field {
++    [field resignFirstResponder];
++    return YES;
++}
++
++- (void)viewDidLoad {
++    [super viewDidLoad];
++    self.view.backgroundColor = [UIColor colorWithWhite:.05 alpha:1];
++    ExteriaStarGift *gift = _saved.gift;
++    _payStars = gift.stars > 0;
++    CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
++    ExteriaDimmedWallpaperView *wallpaper = [[[ExteriaDimmedWallpaperView alloc] initWithFrame:self.view.bounds] autorelease];
++    wallpaper.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    if (_dialog) ExteriaApplyChatWallpaperForChat(wallpaper, ExteriaThemeIsDark(), _dialog.peerKind, _dialog.peerId);
++    [self.view addSubview:wallpaper];
++    UIView *banner = [[[UIView alloc] initWithFrame:CGRectMake(12, 12, w - 24, 66)] autorelease];
++    banner.backgroundColor = [UIColor colorWithWhite:.13 alpha:.94];
++    banner.layer.cornerRadius = 18;
++    [self.view addSubview:banner];
++    ExteriaAvatarView *avatar = [[[ExteriaAvatarView alloc] init] autorelease];
++    avatar.circular = YES;
++    avatar.frame = CGRectMake(12, 11, 44, 44);
++    avatar.seed = (NSUInteger)_dialog.peerId;
++    avatar.initials = _dialog.initials;
++    [avatar setPhoto:_dialog.photo cache:_avatars];
++    [banner addSubview:avatar];
++    UILabel *bannerTitle = LarpSheetLabel(ExteriaLarpText(@"Add Message", @"Додати повідомлення"), ExteriaFontSemibold(16), [UIColor whiteColor]);
++    bannerTitle.frame = CGRectMake(66, 8, w - 90, 22);
++    [banner addSubview:bannerTitle];
++    UILabel *bannerText = LarpSheetLabel([NSString stringWithFormat:ExteriaLarpText(@"You can add a message for %@ or send %@ right away.", @"Можна додати повідомлення для %@ або одразу надіслати %@."), _dialog.title ?: @"", [self giftTitle]], ExteriaFontRegular(13), [UIColor colorWithWhite:1 alpha:.75]);
++    bannerText.numberOfLines = 2;
++    bannerText.frame = CGRectMake(66, 30, w - 90, 34);
++    [banner addSubview:bannerText];
++    UIView *previewPill = [[[UIView alloc] init] autorelease];
++    previewPill.backgroundColor = [UIColor colorWithWhite:0 alpha:.45];
++    previewPill.layer.cornerRadius = 12;
++    UILabel *previewLabel = LarpSheetLabel(ExteriaLarpText(@"Preview in chat", @"Попередній перегляд у чаті"), ExteriaFontMedium(12), [UIColor whiteColor]);
++    [previewLabel sizeToFit];
++    previewPill.frame = CGRectMake((w - previewLabel.bounds.size.width - 24) / 2, 90, previewLabel.bounds.size.width + 24, 24);
++    previewLabel.frame = CGRectMake(12, 3, previewLabel.bounds.size.width, 18);
++    [previewPill addSubview:previewLabel];
++    [self.view addSubview:previewPill];
++    CGFloat cardW = MIN(300, w - 64);
++    UIView *card = [[[UIView alloc] initWithFrame:CGRectMake((w - cardW) / 2, 124, cardW, 352)] autorelease];
++    card.backgroundColor = ExteriaGiftRgb(gift.hasBackdropColors ? gift.backdropEdge : gift.backdropCenter);
++    card.layer.cornerRadius = 22;
++    card.clipsToBounds = YES;
++    [self.view addSubview:card];
++    QLabel *giftRibbon = LarpSheetLabel(@"gift", ExteriaFontBold(11), [UIColor whiteColor]);
++    giftRibbon.frame = CGRectMake(cardW - 52, 14, 56, 18);
++    giftRibbon.transform = CGAffineTransformMakeRotation(M_PI / 4);
++    giftRibbon.backgroundColor = [UIColor colorWithRed:.85 green:.5 blue:.12 alpha:.9];
++    [card addSubview:giftRibbon];
++    _poster = [[UIImageView alloc] initWithFrame:CGRectMake((cardW - 130) / 2, 22, 130, 130)];
++    _poster.contentMode = UIViewContentModeScaleAspectFit;
++    UIImage *initialPoster = LarpSheetPoster(gift);
++    if (initialPoster) _poster.image = initialPoster;
++    [card addSubview:_poster];
++    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
++    UIColor *edgeColor = ExteriaGiftRgb(gift.backdropEdge);
++    [edgeColor getRed:&red green:&green blue:&blue alpha:&alpha];
++    UIColor *ink = (red * 0.299 + green * 0.587 + blue * 0.114) > 0.62 ? [UIColor colorWithWhite:0 alpha:.78] : [UIColor whiteColor];
++    UILabel *fromLabel = LarpSheetLabel(ExteriaLarpText(@"Gift from", @"Подарунок від"), ExteriaFontSemibold(17), ink);
++    fromLabel.textAlignment = NSTextAlignmentCenter;
++    fromLabel.frame = CGRectMake(12, 162, cardW - 24, 24);
++    [card addSubview:fromLabel];
++    UILabel *nameLabel = LarpSheetLabel([self giftTitle], ExteriaFontRegular(14), [ink colorWithAlphaComponent:.75]);
++    nameLabel.textAlignment = NSTextAlignmentCenter;
++    nameLabel.frame = CGRectMake(12, 188, cardW - 24, 22);
++    [card addSubview:nameLabel];
++    UIView *bubble = [[[UIView alloc] initWithFrame:CGRectMake((cardW - 230) / 2, 222, 230, 36)] autorelease];
++    bubble.backgroundColor = [UIColor colorWithWhite:1 alpha:.28];
++    bubble.layer.cornerRadius = 18;
++    [card addSubview:bubble];
++    UILabel *mask = LarpSheetLabel(@"🎭", [UIFont systemFontOfSize:16], [UIColor whiteColor]);
++    mask.frame = CGRectMake(-32, 6, 24, 24);
++    [bubble addSubview:mask];
++    _bubbleText = [LarpSheetLabel(ExteriaLarpText(@"Your message…", @"Ваше повідомлення…"), ExteriaFontRegular(14), [UIColor colorWithWhite:1 alpha:.65]) retain];
++    _bubbleText.textAlignment = NSTextAlignmentCenter;
++    _bubbleText.adjustsFontSizeToFitWidth = YES;
++    _bubbleText.frame = CGRectMake(10, 6, 210, 24);
++    [bubble addSubview:_bubbleText];
++    UIButton *sendNow = [UIButton buttonWithType:UIButtonTypeCustom];
++    sendNow.frame = CGRectMake((cardW - 130) / 2, 274, 130, 38);
++    sendNow.backgroundColor = [UIColor colorWithWhite:0 alpha:.28];
++    sendNow.layer.cornerRadius = 19;
++    sendNow.titleLabel.font = ExteriaFontSemibold(15);
++    [sendNow setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [sendNow setTitle:ExteriaLarpText(@"Send Now", @"Надіслати зараз") forState:UIControlStateNormal];
++    [sendNow addTarget:self action:@selector(showPayment) forControlEvents:UIControlEventTouchUpInside];
++    [card addSubview:sendNow];
++    _publicButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _publicButton.frame = CGRectMake((w - 210) / 2, 492, 26, 26);
++    _publicButton.layer.cornerRadius = 13;
++    _publicButton.layer.borderWidth = 1.5;
++    _publicButton.layer.borderColor = [UIColor colorWithWhite:1 alpha:.7].CGColor;
++    _publicButton.titleLabel.font = ExteriaFontBold(15);
++    [_publicButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_publicButton addTarget:self action:@selector(publicTapped) forControlEvents:UIControlEventTouchUpInside];
++    [self.view addSubview:_publicButton];
++    UILabel *publicLabel = LarpSheetLabel(ExteriaLarpText(@"Make message public", @"Зробити повідомлення публічним"), ExteriaFontRegular(15), [UIColor whiteColor]);
++    publicLabel.frame = CGRectMake((w - 210) / 2 + 36, 495, 190, 22);
++    [self.view addSubview:publicLabel];
++    UIView *inputBar = [[[UIView alloc] initWithFrame:CGRectMake(12, h - 76, w - 24, 52)] autorelease];
++    inputBar.backgroundColor = [UIColor colorWithWhite:.12 alpha:.95];
++    inputBar.layer.cornerRadius = 26;
++    [self.view addSubview:inputBar];
++    _input = [[UITextField alloc] initWithFrame:CGRectMake(18, 4, w - 110, 44)];
++    _input.placeholder = ExteriaLarpText(@"Add message…", @"Додати повідомлення…");
++    _input.textColor = [UIColor whiteColor];
++    _input.font = ExteriaFontRegular(16);
++    _input.delegate = self;
++    [_input addTarget:self action:@selector(textFieldChanged:) forControlEvents:UIControlEventEditingChanged];
++    [inputBar addSubview:_input];
++    UIButton *sendButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    sendButton.frame = CGRectMake(w - 92, 6, 40, 40);
++    sendButton.backgroundColor = ExteriaColorAccent();
++    sendButton.layer.cornerRadius = 20;
++    [sendButton setImage:[UIImage systemImageNamed:@"paperplane.fill"] forState:UIControlStateNormal];
++    sendButton.tintColor = [UIColor whiteColor];
++    [sendButton addTarget:self action:@selector(showPayment) forControlEvents:UIControlEventTouchUpInside];
++    [inputBar addSubview:sendButton];
++    _paymentOverlay = [[UIView alloc] initWithFrame:self.view.bounds];
++    _paymentOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++    _paymentOverlay.backgroundColor = [UIColor colorWithWhite:0 alpha:.45];
++    _paymentOverlay.hidden = YES;
++    [self.view addSubview:_paymentOverlay];
++    UIButton *overlayClose = [UIButton buttonWithType:UIButtonTypeCustom];
++    overlayClose.frame = CGRectMake(12, 12, 44, 44);
++    overlayClose.backgroundColor = [UIColor colorWithWhite:0 alpha:.25];
++    overlayClose.layer.cornerRadius = 22;
++    overlayClose.tintColor = [UIColor whiteColor];
++    [overlayClose setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
++    [overlayClose addTarget:self action:@selector(cancelPayment) forControlEvents:UIControlEventTouchUpInside];
++    [_paymentOverlay addSubview:overlayClose];
++    UIView *pill = [[[UIView alloc] init] autorelease];
++    pill.backgroundColor = [UIColor colorWithWhite:0 alpha:.55];
++    pill.layer.cornerRadius = 16;
++    _balancePill = [LarpSheetLabel(@"★ —", ExteriaFontSemibold(14), [UIColor whiteColor]) retain];
++    _balancePill.textAlignment = NSTextAlignmentCenter;
++    [_balancePill sizeToFit];
++    pill.frame = CGRectMake((w - _balancePill.bounds.size.width - 36) / 2, 16, _balancePill.bounds.size.width + 36, 32);
++    _balancePill.frame = pill.bounds;
++    [pill addSubview:_balancePill];
++    [_paymentOverlay addSubview:pill];
++    _paymentCard = [[UIView alloc] initWithFrame:CGRectMake(24, (h - 400) / 2, w - 48, 400)];
++    _paymentCard.backgroundColor = [UIColor colorWithWhite:.16 alpha:.96];
++    _paymentCard.layer.cornerRadius = 24;
++    _paymentCard.clipsToBounds = YES;
++    [_paymentOverlay addSubview:_paymentCard];
++    _starsTab = [UIButton buttonWithType:UIButtonTypeCustom];
++    _starsTab.frame = CGRectMake(16, 14, 112, 32);
++    _starsTab.layer.cornerRadius = 16;
++    _starsTab.titleLabel.font = ExteriaFontSemibold(14);
++    [_starsTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_starsTab setTitle:ExteriaLarpText(@"Pay in Stars", @"Платити зірками") forState:UIControlStateNormal];
++    [_starsTab addTarget:self action:@selector(tabTapped:) forControlEvents:UIControlEventTouchUpInside];
++    [_paymentCard addSubview:_starsTab];
++    _gramsTab = [UIButton buttonWithType:UIButtonTypeCustom];
++    _gramsTab.frame = CGRectMake(136, 14, 112, 32);
++    _gramsTab.layer.cornerRadius = 16;
++    _gramsTab.titleLabel.font = ExteriaFontSemibold(14);
++    [_gramsTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_gramsTab setTitle:ExteriaLarpText(@"Pay in Grams", @"Платити грамами") forState:UIControlStateNormal];
++    [_gramsTab addTarget:self action:@selector(tabTapped:) forControlEvents:UIControlEventTouchUpInside];
++    [_paymentCard addSubview:_gramsTab];
++    UIImageView *thumb = [[[UIImageView alloc] initWithFrame:CGRectMake(70, 66, 56, 56)] autorelease];
++    thumb.contentMode = UIViewContentModeScaleAspectFit;
++    thumb.backgroundColor = ExteriaGiftRgb(gift.backdropEdge);
++    thumb.layer.cornerRadius = 14;
++    thumb.clipsToBounds = YES;
++    thumb.image = initialPoster;
++    [_paymentCard addSubview:thumb];
++    UILabel *arrow = LarpSheetLabel(@">", ExteriaFontSemibold(20), [UIColor colorWithWhite:1 alpha:.6]);
++    arrow.frame = CGRectMake(132, 80, 20, 28);
++    [_paymentCard addSubview:arrow];
++    ExteriaAvatarView *recipient = [[[ExteriaAvatarView alloc] init] autorelease];
++    recipient.circular = YES;
++    recipient.frame = CGRectMake(w - 48 - 70 - 56, 66, 56, 56);
++    recipient.seed = (NSUInteger)_dialog.peerId;
++    recipient.initials = _dialog.initials;
++    [recipient setPhoto:_dialog.photo cache:_avatars];
++    [_paymentCard addSubview:recipient];
++    UILabel *confirmTitle = LarpSheetLabel(ExteriaLarpText(@"Confirm Payment", @"Підтвердити оплату"), ExteriaFontSemibold(20), [UIColor whiteColor]);
++    confirmTitle.frame = CGRectMake(20, 140, w - 88, 28);
++    [_paymentCard addSubview:confirmTitle];
++    _paymentBody = [LarpSheetLabel(@"", ExteriaFontRegular(15), [UIColor colorWithWhite:1 alpha:.8]) retain];
++    _paymentBody.numberOfLines = 3;
++    _paymentBody.frame = CGRectMake(20, 172, w - 88, 66);
++    [_paymentCard addSubview:_paymentBody];
++    _buyButton = [UIButton buttonWithType:UIButtonTypeCustom];
++    _buyButton.frame = CGRectMake(16, 248, w - 80, 52);
++    _buyButton.backgroundColor = ExteriaColorAccent();
++    _buyButton.layer.cornerRadius = 26;
++    _buyButton.titleLabel.font = ExteriaFontSemibold(17);
++    [_buyButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [_buyButton addTarget:self action:@selector(buyTapped) forControlEvents:UIControlEventTouchUpInside];
++    [_paymentCard addSubview:_buyButton];
++    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeCustom];
++    cancel.frame = CGRectMake(16, 310, w - 80, 52);
++    cancel.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
++    cancel.layer.cornerRadius = 26;
++    cancel.titleLabel.font = ExteriaFontSemibold(17);
++    [cancel setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++    [cancel setTitle:NSLocalizedString(@"picker.cancel", nil) forState:UIControlStateNormal];
++    [cancel addTarget:self action:@selector(cancelPayment) forControlEvents:UIControlEventTouchUpInside];
++    [_paymentCard addSubview:cancel];
++    [self refreshPayment];
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    ExteriaLoadGiftArtwork(_media, gift, ^(NSData *animation, NSData *poster, NSData *symbolPNG) {
++        LarpFakeTransferSheet *owner = weak.target;
++        if (!owner) return;
++        dispatch_async(dispatch_get_main_queue(), ^{
++            LarpFakeTransferSheet *current = weak.target;
++            if (!current) return;
++            [current->_animation release];
++            current->_animation = [animation retain];
++            [current->_posterData release];
++            current->_posterData = [poster retain];
++            [current->_symbolData release];
++            current->_symbolData = [symbolPNG retain];
++            UIImage *image = poster ? ExteriaDecodeImage(poster, 400) : nil;
++            if (image) {
++                current->_poster.image = image;
++                thumb.image = image;
++            }
++        });
++    });
++}
++
++@end
++
+ @implementation ExteriaGiftDetailController
+ 
+ @synthesize changedHandler = _changedHandler;
+@@ -1029,25 +1409,40 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     else [self openOriginalListing];
+ }
+ 
++- (void)presentFakeTransfer {
++    LarpFakeTransferSheet *sheet = [[LarpFakeTransferSheet alloc] init];
++    sheet.session = self.session;
++    sheet.saved = _saved;
++    sheet.dialog = _folderDialog ?: [ExteriaDialog savedMessagesOfUserId:[ExteriaSession accountIdInDirectory:self.session.directory]];
++    sheet.avatars = self.avatars;
++    sheet.media = self.media;
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    sheet.confirm = ^BOOL(BOOL payStars, NSString *note, BOOL hideName, NSData *animation, NSData *poster, NSData *symbolPNG) {
++        ExteriaGiftDetailController *me = weak.target;
++        if (!me) return NO;
++        return ExteriaFakeBuyAndSendListing(me.session, me->_saved.gift, animation, poster, symbolPNG, me->_folderDialog ? me->_folderDialog.peerId : [ExteriaSession accountIdInDirectory:me.session.directory], note, hideName, payStars);
++    };
++    sheet.finished = ^{ [(ExteriaGiftDetailController *)weak.target finishWithError:nil leave:YES]; };
++    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
++    if (@available(iOS 16.0,*)) {
++        sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"fake-transfer" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(622,context.maximumDetentValue); }]];
++    }
++    [self presentViewController:sheet animated:YES completion:nil];
++    [sheet release];
++}
++
+ - (void)askBuyListing {
+     if (_working) return;
+     ExteriaStarGift *gift = _saved.gift;
+-    NSString *price = nil;
+-    if (gift.stars > 0) {
+-        if (LarpLocalStars(self.session) < gift.stars) {
+-            ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
+-            return;
+-        }
+-        price = ExteriaStarsText(gift.stars);
+-    } else {
+-        if (!LarpFakeGramAtLeast(self.session, gift.gramPrice)) {
+-            ExteriaGiftAlert(nil, ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі"));
+-            return;
+-        }
+-        price = [ExteriaListingGramPrice(gift.gramPrice) stringByAppendingString:@" GRAM"];
++    if (gift.stars > 0 && LarpLocalStars(self.session) < gift.stars) {
++        ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
++        return;
++    }
++    if (gift.stars <= 0 && !LarpFakeGramAtLeast(self.session, gift.gramPrice)) {
++        ExteriaGiftAlert(nil, ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі"));
++        return;
+     }
+-    [self confirm:[NSString stringWithFormat:ExteriaLarpText(@"Buy this gift for %@?", @"Купити цей подарунок за %@?"), price]
+-              tag:ExteriaDetailAlertBuyListing action:ExteriaLarpText(@"Buy", @"Купити")];
++    [self presentFakeTransfer];
+ }
+ 
+ - (void)buyListing {
+diff --git a/app/features/gifts/exteria_larp_market_geometry.h b/app/features/gifts/exteria_larp_market_geometry.h
+index e572a49..0d7ce46 100644
+--- a/app/features/gifts/exteria_larp_market_geometry.h
++++ b/app/features/gifts/exteria_larp_market_geometry.h
+@@ -2,9 +2,9 @@
+ #define EXTERIA_LARP_MARKET_GEOMETRY_H
+ /* At 394pt width: x16/140/264, 114x157 cards, 10pt gutters. */
+ #define LARP_MARKET_GRID_GAP 10.0
+-#define LARP_MARKET_FILTER_GAP 6.0
+-#define LARP_MARKET_FILTER_EDGE 22.0
+-#define LARP_MARKET_FILTER_HEIGHT 36.0
++#define LARP_MARKET_FILTER_GAP 8.0
++#define LARP_MARKET_FILTER_EDGE 16.0
++#define LARP_MARKET_FILTER_HEIGHT 38.0
+ #define LARP_MARKET_FILTER_COUNT 4
+ #define LARP_MARKET_RIBBON_OVERHANG 3.0
+ static inline double larp_market_min(double a,double b) { return a < b ? a : b; }
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 4f40a68..db38b8e 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -50,6 +50,8 @@ BOOL ExteriaFakeRecordSentGift(ExteriaSession *session, ExteriaDialog *dialog, E
+ BOOL ExteriaFakeBuyCollectible(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG);
+ /* buy a resale listing inside the app: charge fake Stars when priced in Stars, otherwise fake Gram */
+ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG);
++/* buy a listing and send it to peer in one step; payStars NO charges fake Gram */
++BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, long long peerId, NSString *note, BOOL hideName, BOOL payStars);
+ BOOL LarpFakeGramAtLeast(ExteriaSession *session, long long nanos);
+ /* local catalog entries for owned fake NFTs that are not gifted yet */
+ NSArray *ExteriaFakeGiftableNFTs(ExteriaSession *session);
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index a1c440b..903142a 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -577,6 +577,42 @@ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSDat
+     state[@"nfts"] = nfts;
+     return VGWrite(session, account, state);
+ }
++BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, long long peerId, NSString *note, BOOL hideName, BOOL payStars) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return NO;
++    if (!gift || gift.local || !gift.unique || peerId <= 0) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    if (payStars) {
++        if (gift.stars <= 0 || !VGModeEnabled(VGReadModes(session,account),VGModeStars)) return NO;
++        if (LarpLocalStars(session) < gift.stars) return NO;
++    } else if (gift.gramPrice <= 0 || VGGramUnits(state) < gift.gramPrice) return NO;
++    NSMutableDictionary *record = VGRecordSnapshot(gift, animation, poster, symbolPNG);
++    NSString *identifier = VGNewID();
++    if (!record || !identifier.length) return NO;
++    record[@"id"] = identifier;
++    record[@"date"] = [NSDate date];
++    record[@"unique"] = @YES;
++    record[@"stars"] = @(MAX(0LL,gift.stars));
++    if (gift.gramPrice > 0) record[@"price"] = VGFormatUnits(gift.gramPrice);
++    if (!payStars) record[@"paidInGram"] = @YES;
++    record[@"number"] = gift.number > 0 ? [NSString stringWithFormat:@"%d", (int)gift.number] : [NSString stringWithFormat:@"%lu", (unsigned long)([state[@"nfts"] count] + [state[@"sent"] count] + 1)];
++    record[@"peer"] = @(peerId);
++    ExteriaPerson *own = [session ownPerson];
++    NSString *fromName = VGClip(own.name, VGMaxFromName) ?: VGClip(VGT(@"You", @"Ви"), VGMaxFromName);
++    if (fromName.length) record[@"fromName"] = fromName;
++    record[@"fromId"] = @(own.userId > 0 ? own.userId : account);
++    NSString *clean = VGTrim(note, VGMaxNote);
++    if (clean.length) record[@"note"] = clean;
++    if (hideName) record[@"anonymous"] = @YES;
++    if (payStars) state[@"starUnits"] = @(LarpLocalStars(session) - gift.stars);
++    else state[@"gram"] = VGFormatUnits(VGGramUnits(state) - gift.gramPrice);
++    NSMutableArray *sent = [NSMutableArray arrayWithArray:state[@"sent"] ?: @[]];
++    [sent insertObject:record atIndex:0];
++    while (sent.count > VGMaxSent) [sent removeLastObject];
++    state[@"sent"] = sent;
++    return VGWrite(session, account, state);
++}
+ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ownerId);
+ 
+ /* the upgrade roulette pool: variants already present in the local store,
+diff --git a/app/ui/shared/exteria_lottie.m b/app/ui/shared/exteria_lottie.m
+index c32ae03..5520eca 100644
+--- a/app/ui/shared/exteria_lottie.m
++++ b/app/ui/shared/exteria_lottie.m
+@@ -63,6 +63,9 @@ static dispatch_queue_t ExteriaLottieQueue(void) {
+     BOOL _failed;
+     BOOL _busy;
+     BOOL _invalid;
++    NSUInteger _pendingFrame;
++    NSUInteger _pendingSide;
++    BOOL _hasPending;
+ }
+ - (id)initWithJSON:(NSData *)json key:(NSString *)key;
+ - (CGImageRef)newImageForFrame:(NSUInteger)frame side:(NSUInteger)side;
+@@ -169,24 +172,37 @@ static dispatch_queue_t ExteriaLottieQueue(void) {
+     if (side < 8) return NO;
+     if (side > EXTERIA_LOTTIE_MAX_SIDE) side = EXTERIA_LOTTIE_MAX_SIDE;
+     [_lock lock];
+-    BOOL refused = !_ready || _busy || _invalid;
++    if (!_ready || _invalid) { [_lock unlock]; return NO; }
+     NSUInteger last = _frameCount - 1;
+-    if (!refused) _busy = YES;
+-    [_lock unlock];
+-    if (refused) return NO;
+     if (frame > last) frame = last;
++    if (_busy) {
++        /* keep only the newest wanted frame: it renders as soon as the
++           current one finishes instead of waiting for the next tick,
++           which halved the effective rate on slower renders */
++        _pendingFrame = frame;
++        _pendingSide = side;
++        _hasPending = YES;
++        [_lock unlock];
++        return YES;
++    }
++    _busy = YES;
++    [_lock unlock];
+     /* the copied block retains self, so the handle never dies mid frame */
+     dispatch_async(ExteriaLottieQueue(), ^{
+         CGImageRef image = [self newImageForFrame:frame side:side];
+         [_lock lock];
+-        _busy = NO;
+         if (image && !_invalid) {
+             if (_finished) CGImageRelease(_finished);
+             _finished = image;
+         } else if (image) {
+             CGImageRelease(image);
+         }
++        NSUInteger pendingFrame = _pendingFrame, pendingSide = _pendingSide;
++        BOOL hasPending = _hasPending;
++        _hasPending = NO;
++        _busy = NO;
+         [_lock unlock];
++        if (hasPending && pendingFrame != frame) [self requestFrame:pendingFrame side:pendingSide];
+     });
+     return YES;
+ }
+diff --git a/app/ui/shared/exteria_lottie_view.m b/app/ui/shared/exteria_lottie_view.m
+index 8418744..b797eaa 100644
+--- a/app/ui/shared/exteria_lottie_view.m
++++ b/app/ui/shared/exteria_lottie_view.m
+@@ -261,12 +261,8 @@ static NSMutableDictionary *ExteriaPosterMemory(void) {
+         _needsPoster=_animation!=nil; _posterRequested=NO; _requestedFrame=NSUIntegerMax;
+     }
+     if (!_animation.ready) return;
+-    /* requestFrame admits one render at a time, so a slow device drops frames without building a queue */
+-    NSInteger rate = _animation.framesPerSecond > 30 ? 60 : 30;
+-    if (rate != _linkRate) {
+-        _linkRate = rate;
+-        ExteriaSetFrameRate(_link, rate);
+-    }
++    /* keep the link at 60 Hz: the frame is chosen by elapsed time, so a
++       30 Hz cap only added tick latency on top of the render time */
+     CGImageRef image = [_animation copyFinishedFrame];
+     if (image) {
+         self.layer.contents = (id)image;
+diff --git a/tests/python/test_v19_listing_detail_source.py b/tests/python/test_v19_listing_detail_source.py
+index 7c7633a..49ed9e1 100644
+--- a/tests/python/test_v19_listing_detail_source.py
++++ b/tests/python/test_v19_listing_detail_source.py
+@@ -66,7 +66,10 @@ class ListingDetail(unittest.TestCase):
+         self.assertIn("!isfinite(rate)",D)
+         self.assertIn("gift.resaleOwnerAddress",D)
+         self.assertIn("gift.remains > 0 && gift.remains <= gift.total",D)
+-        self.assertNotIn("ExteriaFakeGramBalance",D)
++        # the fake-layer buy sheet legitimately reads the fake balance; the
++        # real listing footer itself still only shows authenticated amounts
++        real=section(D,"- (NSURL *)originalListingURL {","- (void)openOriginalListing {")
++        self.assertNotIn("ExteriaFakeGramBalance",real)
+     def test_resale_entry_retains_exact_authenticated_model(self):
+         route=section(C,"if (_collectionId) {\n        ExteriaSavedGift", "if ((_filters.selectedIndex")
+         self.assertIn("localSavedGiftWithGift:gift",route)
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 5481485..b161e59 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -37,6 +37,8 @@ class GiftParticles(unittest.TestCase):
+    self.assertLessEqual(425+shift+40,470+shift)
+    self.assertLessEqual(470+shift+44,524+shift)
+  def test_premium_header_reference_details(self):
++  detail=read("app/features/gifts/exteria_gift_detail_controller.m")
++  visual=read("app/features/settings/exteria_visual_gram.m")
+   for s in ("ribbonText","-5%","-15%","fixedCents","fixedStars","graySelection","0x1e1e1e","Give ton access","Give ton gifts","tintColor","static UIColor *LarpPremiumHueColor(NSInteger months, CGFloat alpha);"):
+    self.assertIn(s,C)
+   self.assertNotIn("ExteriaOpenPremiumPage",C)
+@@ -50,6 +52,18 @@ class GiftParticles(unittest.TestCase):
+   self.assertNotIn('money.inlineBadge = [NSString stringWithFormat:@"◆',settings)
+   profile=read("app/features/chats/exteria_profile_controller.m")
+   self.assertIn("fakePremium",profile)
++  self.assertIn("LarpFakeTransferSheet",detail)
++  self.assertIn("presentFakeTransfer",detail)
++  self.assertIn("ExteriaFakeBuyAndSendListing",visual)
++  detail=read("app/features/gifts/exteria_gift_detail_controller.m")
++  self.assertIn("Pay in Stars",detail)
++  lottie=read("app/ui/shared/exteria_lottie.m")
++  self.assertIn("_hasPending",lottie)
++  view=read("app/ui/shared/exteria_lottie_view.m")
++  self.assertNotIn("rate = _animation.framesPerSecond > 30 ? 60 : 30",view)
++  geo=read("app/features/gifts/exteria_larp_market_geometry.h")
++  self.assertIn("LARP_MARKET_FILTER_EDGE 16.0",geo)
++  self.assertIn("LARP_MARKET_FILTER_HEIGHT 38.0",geo)
+   self.assertIn("refreshPinnedGiftBubbles",profile)
+   self.assertIn("ExteriaFakeUsername",profile)
+   detail=read("app/features/gifts/exteria_gift_detail_controller.m")

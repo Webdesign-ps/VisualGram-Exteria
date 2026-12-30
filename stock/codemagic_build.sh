@@ -32,16 +32,16 @@ PYTHONPATH="$root/stock" python3 -B -c 'from codemagic_receipt import metadata; 
 [[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
 parent=67d75b9fb2b87a44f697efa3098e382d4c390c51
 [[ "$(git rev-list --parents -n 1 HEAD)" == "$CM_COMMIT $parent" ]]
-[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run26.patch\nM\tstock/source-lock.json' ]]
+[[ "$(git diff --name-status --no-renames "$parent" HEAD)" == $'M\tstock/bootstrap_source.sh\nM\tstock/codemagic_build.sh\nM\tstock/codemagic_receipt.py\nA\tstock/larpgram-run27.patch\nM\tstock/source-lock.json' ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
-printf '%s  %s\n' '6571fef2b3beb221df0049d9d5fd7c917e428f16c811f57713542a40d18d445d' stock/source-lock.json | shasum -a 256 -c >/dev/null
+printf '%s  %s\n' '5ddc1baa3520c51d6e146cc37aba0f787e29402f5086c9b93e06d86202c82b87' stock/source-lock.json | shasum -a 256 -c >/dev/null
 python3 -B - <<'PY'
 import json,os,re,subprocess
 from urllib.parse import urlparse
 from pathlib import Path
 v=json.loads(Path('stock/source-lock.json').read_bytes())
-assert v["fork_commit"]=="68a4f7a029b1cdd8777aab1b02de7e2fa69dea93"
-assert v["source_tree"]=="0f3f08447fbe7f5037f668182f61f3f3d79d40e2"
+assert v["fork_commit"]=="9fe1f4462f80c07de3e44ea38b826eaf41cb4750"
+assert v["source_tree"]=="928fd2964994d654ce5dff4621c4042c751073a2"
 # Validate remote ownership without printing any clone authentication URL.
 remote=subprocess.check_output(["git","remote","get-url","origin"],text=True).strip()
 if remote.startswith("git@github.com:"):
@@ -125,7 +125,7 @@ if bash stock/bootstrap_source.sh "$work/source" >>"$log" 2>&1; then
                       "$vg_app_hash" != 00000000000000000000000000000000 ]]; then
                     stage=package
                     if EXTERIA_API_ID="$vg_app_id" EXTERIA_API_HASH="$vg_app_hash" \
-                        VISUALGRAM_AUDITED_SOURCE_SHA=68a4f7a029b1cdd8777aab1b02de7e2fa69dea93 \
+                        VISUALGRAM_AUDITED_SOURCE_SHA=9fe1f4462f80c07de3e44ea38b826eaf41cb4750 \
                         bash stock/build_macos.sh package "$work/source" "$work/cache" >>"$log" 2>&1; then
                         result=success
                     fi

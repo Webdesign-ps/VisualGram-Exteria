@@ -1,0 +1,141 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index eecd041..3e23683 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -20,7 +20,6 @@
+ #include "exteria_profile.h"
+ #import "exteria_visual_gram.h"
+ #import "exteria_gift_detail_controller.h"
+-#import "exteria_premium_gate_view.h"
+ #import "exteria_weak_reference.h"
+ #import "exteria_settings_kit.h"
+ #import "exteria_platform.h"
+@@ -347,7 +346,12 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+         [box viewWithTag:103].frame = CGRectMake(8,135,col-16,28);
+         [box viewWithTag:104].frame = CGRectMake(2,166,col-4,22);
+         UIView *ribbon = [box viewWithTag:105];
+-        if (ribbon) { ribbon.bounds = CGRectMake(0, 0, 68, 18); ribbon.center = CGPointMake(col - 2, 4); }
++        if (ribbon) {
++            ribbon.bounds = CGRectMake(0, 0, 68, 18);
++            ribbon.center = CGPointMake(col - 2, 4);
++            if (ribbon.layer.sublayers.count) ((CALayer *)[ribbon.layer.sublayers objectAtIndex:0]).frame = ribbon.bounds;
++            if (ribbon.subviews.count) [[ribbon.subviews objectAtIndex:0] setFrame:ribbon.bounds];
++        }
+     }
+ }
+ @end
+@@ -731,7 +735,8 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _attachmentHeaderChrome.frame = CGRectMake(body.origin.x,safeTop,w,chromeHeight);
+     _attachmentHeaderBlur.frame = _attachmentHeaderChrome.bounds;
+     _attachmentHeaderBlur.hidden = opaque;
+-    CGFloat tone = ExteriaThemeIsDark() ? 0 : 1;
++    /* tint with the sheet gray itself so the top band stays gray, not black */
++    UIColor *tintColor = ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : [UIColor whiteColor];
+     CGFloat fadeStart = larp_attachment_chrome_fade_start(chromeHeight);
+     CGFloat fadeMid = larp_attachment_chrome_fade_mid(chromeHeight);
+     NSArray *stops = @[@0,@(fadeStart),@(fadeMid),@1];
+@@ -743,13 +748,13 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _attachmentHeaderFade.locations = stops;
+     _attachmentHeaderTint.frame = _attachmentHeaderChrome.bounds;
+     if (opaque) {
+-        _attachmentHeaderTint.colors = @[(id)[UIColor colorWithWhite:tone alpha:1].CGColor,(id)[UIColor colorWithWhite:tone alpha:1].CGColor];
++        _attachmentHeaderTint.colors = @[(id)tintColor.CGColor,(id)tintColor.CGColor];
+         _attachmentHeaderTint.locations = @[@0,@1];
+     } else {
+         CGFloat base = _attachmentHeaderBlur ? LARP_ATTACHMENT_TINT_WITH_BLUR : LARP_ATTACHMENT_TINT_WITHOUT_BLUR;
+-        _attachmentHeaderTint.colors = @[(id)[UIColor colorWithWhite:tone alpha:base].CGColor,
+-            (id)[UIColor colorWithWhite:tone alpha:base*LARP_ATTACHMENT_TINT_EDGE_FACTOR].CGColor,
+-            (id)[UIColor colorWithWhite:tone alpha:LARP_ATTACHMENT_TINT_MID_ALPHA].CGColor,(id)[UIColor colorWithWhite:tone alpha:0].CGColor];
++        _attachmentHeaderTint.colors = @[(id)[tintColor colorWithAlphaComponent:base].CGColor,
++            (id)[tintColor colorWithAlphaComponent:base*LARP_ATTACHMENT_TINT_EDGE_FACTOR].CGColor,
++            (id)[tintColor colorWithAlphaComponent:LARP_ATTACHMENT_TINT_MID_ALPHA].CGColor,(id)[tintColor colorWithAlphaComponent:0].CGColor];
+         _attachmentHeaderTint.locations = stops;
+     }
+     [CATransaction commit];
+@@ -942,7 +947,10 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ 
+ - (void)premiumFeaturesTapped:(UITapGestureRecognizer *)gesture {
+     (void)gesture;
+-    ExteriaOpenPremiumPage();
++    /* in-app sheet copy instead of bouncing out to the Premium bot */
++    ExteriaGiftAlert(ExteriaLarpText(@"Telegram Premium", @"Telegram Premium"),
++        ExteriaLarpText(@"Premium unlocks exclusive features such as faster downloads, larger uploads, animated profile pictures, premium stickers and reactions, and no ads.",
++            @"Premium відкриває ексклюзивні можливості: швидші завантаження, більші файли, анімовані фото профілю, преміум-стікери та реакції без реклами."));
+ }
+ 
+ - (void)starsInfoTapped:(UITapGestureRecognizer *)gesture {
+@@ -1047,6 +1055,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+                 NSString *link = ExteriaLarpText(@"See Features ›",@"Дивитися можливості ›");
+                 NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:base] autorelease];
+                 [line appendAttributedString:[[[NSAttributedString alloc] initWithString:link attributes:@{NSForegroundColorAttributeName:ExteriaColorAccent()}] autorelease]];
++                [line addAttributes:@{NSFontAttributeName:ExteriaFontRegular(15),NSForegroundColorAttributeName:ExteriaColorSecondary()} range:NSMakeRange(0, base.length)];
+                 label.attributedText = line;
+                 label.userInteractionEnabled = YES;
+                 [label addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(premiumFeaturesTapped:)] autorelease]];
+@@ -1088,19 +1097,23 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             }
+             option.clipsToBounds = YES;
+             if (i > 0) {
+-                UILabel *ribbon = [[[UILabel alloc] init] autorelease];
++                /* container, not a label: a gradient sublayer would cover a
++                   UILabel's own text, which is drawn in its backing store */
++                UIView *ribbon = [[[UIView alloc] init] autorelease];
+                 ribbon.tag = 105;
+-                ribbon.text = i == 1 ? @"-5%" : @"-15%";
+-                ribbon.font = ExteriaFontBold(11);
+-                ribbon.textColor = [UIColor whiteColor];
+-                ribbon.textAlignment = NSTextAlignmentCenter;
+                 CAGradientLayer *ribbonGradient = [CAGradientLayer layer];
+                 ribbonGradient.colors = [NSArray arrayWithObjects:(id)[UIColor colorWithRed:.78 green:.46 blue:1 alpha:1].CGColor,
+                     (id)[UIColor colorWithRed:.62 green:.4 blue:1 alpha:1].CGColor, nil];
+                 ribbonGradient.startPoint = CGPointMake(0, 0);
+                 ribbonGradient.endPoint = CGPointMake(1, 1);
+                 ribbonGradient.frame = CGRectMake(0, 0, 68, 18);
+-                [ribbon.layer insertSublayer:ribbonGradient atIndex:0];
++                [ribbon.layer addSublayer:ribbonGradient];
++                UILabel *ribbonText = [[[UILabel alloc] initWithFrame:CGRectMake(0, 0, 68, 18)] autorelease];
++                ribbonText.text = i == 1 ? @"-5%" : @"-15%";
++                ribbonText.font = ExteriaFontBold(11);
++                ribbonText.textColor = [UIColor whiteColor];
++                ribbonText.textAlignment = NSTextAlignmentCenter;
++                [ribbon addSubview:ribbonText];
+                 ribbon.transform = CGAffineTransformMakeRotation(-M_PI / 4);
+                 [option addSubview:ribbon];
+             }
+@@ -1126,6 +1139,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             NSString *link = ExteriaLarpText(@"What are Stars ›",@"Що таке зірки ›");
+             NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:base] autorelease];
+             [line appendAttributedString:[[[NSAttributedString alloc] initWithString:link attributes:@{NSForegroundColorAttributeName:ExteriaColorAccent()}] autorelease]];
++            [line addAttributes:@{NSFontAttributeName:ExteriaFontRegular(13),NSForegroundColorAttributeName:ExteriaColorSecondary()} range:NSMakeRange(0, base.length)];
+             caption.attributedText = line;
+         }
+         caption.userInteractionEnabled = YES;
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 5354584..38648fd 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -36,6 +36,10 @@ class GiftParticles(unittest.TestCase):
+    self.assertLessEqual(389+shift+34,425+shift)
+    self.assertLessEqual(425+shift+40,470+shift)
+    self.assertLessEqual(470+shift+44,524+shift)
++ def test_premium_header_reference_details(self):
++  for s in ("ribbonText","-5%","-15%","fixedCents","fixedStars","graySelection","0x1e1e1e","Give ton access","Give ton gifts","tintColor"):
++   self.assertIn(s,C)
++  self.assertNotIn("ExteriaOpenPremiumPage",C)
+  def test_price_sparkles_not_diamonds_and_no_currency_change(self):
+   self.assertIn("LarpGiftPriceGlints",G)
+   self.assertIn("larp_gift_badge_glint",G)
+diff --git a/tests/python/test_v21_attachment_blur_source.py b/tests/python/test_v21_attachment_blur_source.py
+index a1a6ecc..4aa7270 100644
+--- a/tests/python/test_v21_attachment_blur_source.py
++++ b/tests/python/test_v21_attachment_blur_source.py
+@@ -34,7 +34,8 @@ class V21AttachmentBlur(unittest.TestCase):
+         self.assertIn("_attachmentHeaderBlur.layer.mask = _attachmentHeaderFade",self.catalog)
+         self.assertIn("_attachmentHeaderBlur.hidden = opaque",self.body)
+         opaque=self.body.split("if (opaque) {",1)[1].split("} else",1)[0]
+-        self.assertEqual(opaque.count("alpha:1"),2)
++        self.assertEqual(opaque.count("tintColor.CGColor"),2)
++        self.assertIn("ExteriaColorOfRGB(0x1e1e1e)",self.body)
+         self.assertIn("ExteriaThemeAppleOpaque() || UIAccessibilityIsReduceTransparencyEnabled()",self.body)
+     def test_title_balance_and_pinned_actions_preserved(self):
+         for x in ("[self updateAttachmentHeading]","bringSubviewToFront:_heading","bringSubviewToFront:_attachmentBalanceCaption","bringSubviewToFront:_amount","topInset:inset"):

@@ -1,0 +1,35 @@
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index d9ad25b..3c0e06a 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -638,6 +638,8 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+ 
+ @end
+ 
++static NSString *ExteriaListingGramPrice(long long nanos);
++
+ /* NFT buy-and-send flow: chat preview with a message, then payment confirmation */
+ @interface LarpFakeTransferSheet : UIViewController <UITextFieldDelegate>
+ @property (nonatomic, retain) ExteriaSession *session;
+@@ -832,7 +834,7 @@ static UIImage *LarpSheetPoster(ExteriaStarGift *gift) {
+     card.layer.cornerRadius = 22;
+     card.clipsToBounds = YES;
+     [self.view addSubview:card];
+-    QLabel *giftRibbon = LarpSheetLabel(@"gift", ExteriaFontBold(11), [UIColor whiteColor]);
++    UILabel *giftRibbon = LarpSheetLabel(@"gift", ExteriaFontBold(11), [UIColor whiteColor]);
+     giftRibbon.frame = CGRectMake(cardW - 52, 14, 56, 18);
+     giftRibbon.transform = CGAffineTransformMakeRotation(M_PI / 4);
+     giftRibbon.backgroundColor = [UIColor colorWithRed:.85 green:.5 blue:.12 alpha:.9];
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index f82c0e8..ea442f3 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -53,6 +53,8 @@ class GiftParticles(unittest.TestCase):
+   profile=read("app/features/chats/exteria_profile_controller.m")
+   self.assertIn("fakePremium",profile)
+   self.assertIn("LarpFakeTransferSheet",detail)
++  self.assertIn("static NSString *ExteriaListingGramPrice(long long nanos);",detail)
++  self.assertNotIn("QLabel *giftRibbon",detail)
+   self.assertIn("presentFakeTransfer",detail)
+   self.assertIn("ExteriaFakeBuyAndSendListing",visual)
+   detail=read("app/features/gifts/exteria_gift_detail_controller.m")

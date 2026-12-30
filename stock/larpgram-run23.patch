@@ -1,0 +1,428 @@
+diff --git a/app/features/chats/exteria_gift_card.h b/app/features/chats/exteria_gift_card.h
+index a18ae5c..f4c2fbf 100644
+--- a/app/features/chats/exteria_gift_card.h
++++ b/app/features/chats/exteria_gift_card.h
+@@ -15,6 +15,9 @@
+     ExteriaTextLayout *_subtitle;
+     ExteriaTextLayout *_note;
+     ExteriaTextLayout *_button;
++    ExteriaTextLayout *_senderPrefix;
++    CGPoint _senderPrefixOrigin;
++    CGRect _senderFrame;
+     CGPoint _titleOrigin;
+     CGPoint _subtitleOrigin;
+     CGPoint _noteOrigin;
+@@ -35,6 +38,7 @@
+ @property (nonatomic, readonly, retain) ExteriaTextLayout *subtitle;
+ @property (nonatomic, readonly, retain) ExteriaTextLayout *note;
+ @property (nonatomic, readonly, retain) ExteriaTextLayout *button;
++@property (nonatomic, readonly) CGRect senderFrame;
+ @property (nonatomic, readonly) CGPoint titleOrigin;
+ @property (nonatomic, readonly) CGPoint subtitleOrigin;
+ @property (nonatomic, readonly) CGPoint noteOrigin;
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index 2db5573..145489f 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -24,12 +24,20 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+     return number > 0 ? [NSString stringWithFormat:@"#%d", (int)number] : nil;
+ }
+ 
++@interface ExteriaGiftCardLayout ()
++@property (nonatomic, readonly) ExteriaTextLayout *senderPrefix;
++@property (nonatomic, readonly) CGPoint senderPrefixOrigin;
++@end
++
+ @implementation ExteriaGiftCardLayout
+ 
+ @synthesize gift = _gift;
+ @synthesize size = _size;
+ @synthesize stickerFrame = _stickerFrame;
+ @synthesize buttonFrame = _buttonFrame;
++@synthesize senderFrame = _senderFrame;
++@synthesize senderPrefix = _senderPrefix;
++@synthesize senderPrefixOrigin = _senderPrefixOrigin;
+ @synthesize title = _title;
+ @synthesize subtitle = _subtitle;
+ @synthesize note = _note;
+@@ -45,6 +53,7 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+ 
+ - (void)dealloc {
+     [_gift release];
++    [_senderPrefix release];
+     [_title release];
+     [_subtitle release];
+     [_note release];
+@@ -73,9 +82,27 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+     }
+     card->_stickerFrame = CGRectMake(floor((width - side) / 2), y, side, side);
+     y += side + 9;
+-    card->_title = [[ExteriaTextLayout layoutForName:title font:ExteriaFontBold(premium ? 17 : 14) color:white width:inner] retain];
+-    card->_titleOrigin = CGPointMake(floor((width - card->_title.size.width) / 2), y);
+-    y += ceil(card->_title.size.height) + 3;
++    UIFont *heading = ExteriaFontBold(premium ? 17 : 14);
++    CGFloat lead = 0;
++    if (!premium && gift.local && !gift.unique && gift.localSender) {
++        NSString *prefix = [NSString stringWithFormat:NSLocalizedString(@"gifts.card.from",nil), @""];
++        if ([title hasPrefix:prefix] && title.length > prefix.length) {
++            title = [title substringFromIndex:prefix.length];
++            prefix = [prefix stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
++            card->_senderPrefix = [[ExteriaTextLayout layoutForName:prefix font:heading color:white width:MAX(1,inner-60)] retain];
++            lead = ceil(card->_senderPrefix.size.width) + 26;
++        }
++    }
++    card->_title = [[ExteriaTextLayout layoutForName:title font:heading color:white width:MAX(1,inner-lead)] retain];
++    CGFloat left = floor((width - card->_title.size.width - lead) / 2);
++    CGFloat lineHeight = MAX(lead ? 18 : 0,ceil(card->_title.size.height));
++    CGFloat textY = y + floor((lineHeight-card->_title.size.height)/2);
++    card->_titleOrigin = CGPointMake(left+lead,textY);
++    if (lead) {
++        card->_senderPrefixOrigin = CGPointMake(left,textY);
++        card->_senderFrame = CGRectMake(left+lead-22,y+floor((lineHeight-18)/2),18,18);
++    }
++    y += lineHeight + 3;
+     if (premium) card->_subtitle = [[ExteriaTextLayout layoutForText:subtitle entities:nil font:ExteriaFontRegular(15) color:white linkColor:white width:inner maxLines:3 flush:0.5] retain];
+     else card->_subtitle = [[ExteriaTextLayout layoutForName:subtitle font:ExteriaFontRegular(12) color:ink width:inner] retain];
+     card->_subtitleOrigin = CGPointMake(premium ? 12 : floor((width - card->_subtitle.size.width) / 2), y);
+@@ -211,6 +238,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     (void)rect;
+     ExteriaGiftCardLayout *card = _card;
+     if (!card) return;
++    [card.senderPrefix drawAtPoint:card.senderPrefixOrigin];
+     [card.title drawAtPoint:card.titleOrigin];
+     [card.subtitle drawAtPoint:card.subtitleOrigin];
+     if (card.note) [card.note drawAtPoint:card.noteOrigin];
+@@ -359,7 +387,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     BOOL plain = gift.local && (!gift.unique || LarpPremiumPreviewMonths(gift));
+     BOOL themed = !plain && (gift.unique || gift.local) && gift.hasBackdropColors;
+     if (plain && !_glass) {
+-        _glass = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]] autorelease];
++        _glass = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:LarpGiftGlassStyle()]] autorelease];
+         [self insertSubview:_glass atIndex:0];
+     }
+     _glass.hidden = !plain;
+@@ -367,7 +395,10 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     self.accessibilityHint = LarpPremiumPreviewMonths(gift) ? LarpPremiumPreviewNotice() : nil;
+     self.backgroundColor = themed ? ExteriaGiftRgb(gift.backdropEdge) :
+         (ExteriaThemeIsDark() ? [UIColor colorWithRed:0.14 green:0.12 blue:0.22 alpha:0.94] : ExteriaColorCard());
+-    if (plain) self.backgroundColor = [UIColor colorWithWhite:.12 alpha:.20];
++    if (plain) {
++        self.backgroundColor = UIColor.clearColor;
++        _glass.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:.19];
++    }
+     self.layer.cornerRadius = 22;
+     self.clipsToBounds = YES;
+     _backdrop.frame = all;
+diff --git a/app/features/chats/exteria_message_cell.m b/app/features/chats/exteria_message_cell.m
+index e1b3694..0fbe269 100644
+--- a/app/features/chats/exteria_message_cell.m
++++ b/app/features/chats/exteria_message_cell.m
+@@ -2028,13 +2028,13 @@ static UIColor *ExteriaNightGradientColor(unsigned step) {
+             CGFloat w = MIN(item.bubbleFrame.size.width+32,ceil(_giftService.intrinsicContentSize.width)+20);
+             _giftService.frame = CGRectMake(CGRectGetMidX(item.bubbleFrame)-w/2,6,w,23);
+             ExteriaPerson *sender = gift.localSender;
+-            if (!months && sender) {
++            if (!months && sender && !CGRectIsEmpty(item.giftCard.senderFrame)) {
+                 if (!_giftSender) {
+                     _giftSender = [[[ExteriaAvatarView alloc] init] autorelease];
+                     [_giftCardView addSubview:_giftSender];
+                 }
+                 _giftSender.hidden = NO;
+-                _giftSender.frame = CGRectMake(MAX(3,item.giftCard.titleOrigin.x-21),item.giftCard.titleOrigin.y-1,18,18);
++                _giftSender.frame = item.giftCard.senderFrame;
+                 _giftSender.initials = sender.initials;
+                 [_giftSender setPhoto:sender.photo cache:avatars];
+             }
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 5429eac..7df8aca 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -118,7 +118,8 @@ enum { LarpOwnedGiftPageCap = 64 };
+     [canvas addSubview:close];
+     _summary = [self label:nil frame:CGRectMake(58,16,w-116,32) size:13];
+     [canvas addSubview:_summary];
+-    UIVisualEffectView *card = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]] autorelease];
++    UIVisualEffectView *card = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:LarpGiftGlassStyle()]] autorelease];
++    card.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:.19];
+     card.frame = CGRectMake((w-224)/2,54,224,282);
+     card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin|UIViewAutoresizingFlexibleRightMargin;
+     card.layer.cornerRadius = 24; card.clipsToBounds = YES;
+@@ -268,7 +269,8 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         CALayer *sprite = [CALayer layer];
+         sprite.contents = (id)(spec.star ? miniStar.CGImage : glint.CGImage);
+         sprite.contentsScale = ExteriaScreenScale();
+-        sprite.bounds = CGRectMake(0,0,spec.size,spec.size);
++        CGFloat side = spec.size * 1.05;
++        sprite.bounds = CGRectMake(0,0,side,side);
+         sprite.position = CGPointMake(spec.sx,spec.sy);
+         sprite.opacity = 0;
+         [_fieldLayer addSublayer:sprite];
+@@ -278,7 +280,8 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+             [NSValue valueWithCGPoint:CGPointMake(spec.mx,spec.my)], [NSValue valueWithCGPoint:CGPointMake(spec.ex,spec.ey)]];
+         flight.keyTimes = @[@0,@.46,@1]; flight.duration = spec.life;
+         CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+-        fade.values = @[@0,@(spec.opacity*.8),@(spec.opacity),@(spec.opacity*.58),@0];
++        CGFloat peak = MIN(1.0, spec.opacity * 1.14);
++        fade.values = @[@0,@(peak*.85),@(peak),@(peak*.66),@0];
+         fade.keyTimes = @[@0,@.18,@.43,@.72,@1]; fade.duration = spec.life;
+         CAKeyframeAnimation *scale = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+         scale.values = @[@.58,@1,@.86,@.5]; scale.keyTimes = @[@0,@.22,@.67,@1]; scale.duration = spec.life;
+diff --git a/app/features/gifts/exteria_gift_compose_controller.m b/app/features/gifts/exteria_gift_compose_controller.m
+index 47b0004..ef419e4 100644
+--- a/app/features/gifts/exteria_gift_compose_controller.m
++++ b/app/features/gifts/exteria_gift_compose_controller.m
+@@ -225,7 +225,8 @@ static UILabel *ExteriaComposeLabel(UIColor *color, CGFloat size, BOOL bold) {
+         _wallpaper = [[[ExteriaDimmedWallpaperView alloc] init] autorelease];
+         ExteriaApplyChatWallpaperForChat(_wallpaper,ExteriaThemeIsDark(),_dialog.peerKind,_dialog.peerId);
+         [_scroll insertSubview:_wallpaper atIndex:0];
+-        _glass = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]] autorelease];
++        _glass = [[[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:LarpGiftGlassStyle()]] autorelease];
++        _glass.contentView.backgroundColor = [UIColor colorWithWhite:0 alpha:.19];
+         _glass.layer.cornerRadius = 25; _glass.clipsToBounds = YES;
+         [_scroll insertSubview:_glass belowSubview:_picture];
+         _serviceLine = [ExteriaComposeLabel(UIColor.whiteColor,13,NO) autorelease];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index ad31f50..df58fff 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -640,7 +640,7 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     NSURL *url = [self originalListingURL];
+     if (!url) return;
+     ExteriaWeakReference *weak = _detailWeak;
+-    NSArray *choices = @[ExteriaLarpText(@"Buy in Telegram", @"Купити в Telegram"),
++    NSArray *choices = @[ExteriaLarpText(@"Buy", @"Купити"),
+                          ExteriaLarpText(@"Copy listing link", @"Копіювати посилання")];
+     ExteriaChoose(nil, choices, -1, ^(NSInteger index) {
+         ExteriaGiftDetailController *me = weak.target;
+@@ -727,7 +727,7 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     [button addTarget:self action:@selector(openOriginalListing) forControlEvents:UIControlEventTouchUpInside];
+     [root addSubview:button];
+     _listingActionTitle = ExteriaListingLabel(ExteriaFontSemibold(17), url ? [UIColor whiteColor] : ExteriaColorSecondary());
+-    _listingActionTitle.text = url ? ExteriaLarpText(@"Buy in Telegram", @"Купити в Telegram")
++    _listingActionTitle.text = url ? ExteriaLarpText(@"Buy", @"Купити")
+         : ExteriaLarpText(@"Listing unavailable", @"Оголошення недоступне");
+     _listingActionTitle.numberOfLines = 1;
+     ExteriaLabelFitToWidth(_listingActionTitle, 13);
+@@ -755,7 +755,7 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     [prices addAttributes:@{ NSFontAttributeName:_listingPrice.font, NSForegroundColorAttributeName:_listingPrice.textColor } range:NSMakeRange(0, prices.length)];
+     _listingPrice.attributedText = prices;
+     [button addSubview:_listingPrice];
+-    button.accessibilityLabel = [@[ _listingActionTitle.text, [spoken componentsJoinedByString:@", "] ] componentsJoinedByString:@", "];
++    button.accessibilityLabel = [@[ url ? ExteriaLarpText(@"Buy in Telegram", @"Купити в Telegram") : _listingActionTitle.text, [spoken componentsJoinedByString:@", "] ] componentsJoinedByString:@", "];
+     button.accessibilityHint = ExteriaLarpText(@"Opens the listing in Telegram. Confirm the real price there before purchasing.",
+         @"Відкриває оголошення в Telegram. Перед покупкою перевірте та підтвердьте справжню ціну там.");
+ }
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index bcc269c..8698b08 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -336,14 +336,23 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
+     _balance.text = [(amount.length ? amount : @"0") stringByReplacingOccurrencesOfString:@"." withString:separator];
+     _previewLabel.hidden = NO;
+-    _usd.hidden = _address.hidden = _chip.hidden = _holder.hidden = YES;
++    _usd.hidden = _address.hidden = YES;
++    _holder.hidden = NO;
++    _chip.hidden = _receive == nil;
++    _chip.enabled = NO;
+     [_money removeTarget:self action:@selector(openMoney) forControlEvents:UIControlEventTouchUpInside];
+     [_money setTitle:NSLocalizedString(@"gram.preview.wallet", nil) forState:UIControlStateNormal];
+     [_money addTarget:self action:@selector(returnToAccount) forControlEvents:UIControlEventTouchUpInside];
+ }
+ - (void)showPracticeMoney {
+     [self showGiftAmount:ExteriaFakeGramBalance(_session)];
+-    _title.text = ExteriaLarpText(@"Money · Local",@"Гроші · Локально");
++    _title.text = ExteriaLarpText(@"Money",@"Гроші");
++    _title.font = ExteriaFontSemibold(18);
++    _title.textColor = UIColor.whiteColor;
++    [_close setTitle:nil forState:UIControlStateNormal];
++    [_close setImage:ExteriaSymbolImage(ExteriaSymbolBack,20,UIColor.whiteColor) forState:UIControlStateNormal];
++    _close.layer.cornerRadius = 22;
++    _close.backgroundColor = [UIColor colorWithWhite:.14 alpha:1];
+     _localLedger = [[[UIView alloc] init] autorelease];
+     _localLedger.backgroundColor = [UIColor colorWithWhite:.12 alpha:1];
+     _localLedger.layer.cornerRadius = 22;
+@@ -377,6 +386,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _previewLabel.hidden = YES;
+     _address.hidden = _usd.hidden = _holder.hidden = NO;
+     _chip.hidden = _receive == nil;
++    _chip.enabled = YES;
+     _balance.text = _accountAmount;
+     [_accountAmount release];
+     _accountAmount = nil;
+@@ -1134,7 +1144,8 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ - (void)layoutSubviews {
+     [super layoutSubviews];
+     _scroll.frame = self.bounds;
+-    CGFloat width = MAX(0,MIN(480, self.bounds.size.width - (_overview ? 12 : 24)));
++    BOOL compactHeader = _overview || _localLedger != nil;
++    CGFloat width = MAX(0,MIN(480, self.bounds.size.width - (compactHeader ? 12 : 24)));
+     CGFloat inner = MAX(0,width - 32);
+     CGFloat bottom = 0;
+     if (@available(iOS 11.0,*)) bottom = self.safeAreaInsets.bottom;
+@@ -1146,9 +1157,9 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         CGFloat height = floor(inner * 0.595);
+         CGFloat top = 0;
+         if (@available(iOS 11.0,*)) top = self.safeAreaInsets.top;
+-        CGFloat titleTop = _overview ? MAX(8,top+5) : MAX(top+14,screen*.095);
++        CGFloat titleTop = compactHeader ? MAX(8,top+5) : MAX(top+14,screen*.095);
+         CGFloat titleMargin = _overview ? (_decorate ? 106 : 58) : 28;
+-        _title.frame = CGRectMake(titleMargin, titleTop, MAX(0,width-2*titleMargin), _overview ? 44 : 58);
++        _title.frame = CGRectMake(titleMargin, titleTop, MAX(0,width-2*titleMargin), compactHeader ? 44 : 58);
+         y = _overview ? CGRectGetMaxY(_title.frame)+10 : MAX(CGRectGetMaxY(_title.frame) + 10, floor((screen - height) / 2));
+         if (_overview) {
+             _close.frame = CGRectMake(10,titleTop,44,44);
+@@ -1180,7 +1191,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         _diamond.frame = CGRectMake(20, height / 2 - 29, 24, 24);
+         CGFloat chipWidth = inner < 240 ? 44 : 52;
+         CGFloat chipX = MAX(0,inner - chipWidth - 39);
+-        CGFloat available = MAX(0, (_sample ? inner - 20 : chipX - 8) - 50);
++        CGFloat available = MAX(0, (chipX - 8) - 50);
+         CGFloat natural = ExteriaStringSize(_balance.text, ExteriaFontSemibold(23)).width + ExteriaStringSize(_unit.text, ExteriaFontSemibold(23)).width + 8;
+         CGFloat fontSize = MAX(11, MIN(22, floor(23 * available / MAX(1,natural))));
+         _balance.font = _unit.font = ExteriaFontSemibold(fontSize);
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 8ec03cc..cfe9297 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -3,6 +3,11 @@
+ 
+ @class ExteriaStarGift;
+ 
++static inline UIBlurEffectStyle LarpGiftGlassStyle(void) {
++    if (@available(iOS 13.0, *)) return UIBlurEffectStyleSystemUltraThinMaterialDark;
++    return UIBlurEffectStyleDark;
++}
++
+ /* Local projections are separate from Telegram models and payment flows. */
+ @interface ExteriaVisualGramController : ExteriaSettingsPageController
+ - (id)initWithSession:(ExteriaSession *)session media:(ExteriaMediaCache *)media;
+diff --git a/resources/localization/en.lproj/Localizable.strings b/resources/localization/en.lproj/Localizable.strings
+index 58bcf3c..652322b 100644
+--- a/resources/localization/en.lproj/Localizable.strings
++++ b/resources/localization/en.lproj/Localizable.strings
+@@ -551,10 +551,10 @@
+ "gram.balance" = "Balance: 💎 %@ ›";
+ "gram.public.own" = "Your balance is public because the blockchain is transparent.";
+ "gram.public" = "Balances are public on the blockchain.";
+-"gram.preview.title" = "Local balance preview";
+-"gram.preview.badge" = "LOCAL PREVIEW";
++"gram.preview.title" = "Money";
++"gram.preview.badge" = "LOCAL";
+ "gram.preview.balance" = "Local: %@ GRAM ›";
+-"gram.preview.wallet" = "Open real wallet";
++"gram.preview.wallet" = "Open My Money";
+ "gram.money" = "Open My Money";
+ "gram.receive" = "To receive GRAM, copy this address or show this QR code.";
+ "gram.buy" = "Buy with cash or crypto";
+@@ -3010,6 +3010,6 @@
+ "language.uk" = "Українська";
+ 
+ "gifts.catalog.mine" = "My Gifts";
+-"gifts.catalog.local_preview" = "Local preview";
++"gifts.catalog.local_preview" = "Local";
+ "gifts.transfer.review" = "Review transfer";
+ "gifts.transfer.fee" = "Transfer fee: %@";
+diff --git a/resources/localization/ru.lproj/Localizable.strings b/resources/localization/ru.lproj/Localizable.strings
+index 0564976..f01b478 100644
+--- a/resources/localization/ru.lproj/Localizable.strings
++++ b/resources/localization/ru.lproj/Localizable.strings
+@@ -552,10 +552,10 @@
+ "gram.balance" = "Баланс: 💎 %@ ›";
+ "gram.public.own" = "Ваш баланс виден всем, поскольку блокчейн открыт.";
+ "gram.public" = "Баланс виден всем, поскольку блокчейн открыт.";
+-"gram.preview.title" = "Локальный просмотр баланса";
+-"gram.preview.badge" = "ЛОКАЛЬНЫЙ ПРОСМОТР";
++"gram.preview.title" = "Деньги";
++"gram.preview.badge" = "ЛОКАЛЬНО";
+ "gram.preview.balance" = "Локально: %@ GRAM ›";
+-"gram.preview.wallet" = "Открыть настоящий кошелёк";
++"gram.preview.wallet" = "Открыть мои деньги";
+ "gram.money" = "Перейти к моим деньгам";
+ "gram.receive" = "Чтобы получить GRAM, скопируйте этот адрес или покажите QR-код.";
+ "gram.buy" = "Купить за деньги/криптовалюту";
+@@ -3015,6 +3015,6 @@
+ "language.uk" = "Українська";
+ 
+ "gifts.catalog.mine" = "Мои";
+-"gifts.catalog.local_preview" = "Локальный предпросмотр";
++"gifts.catalog.local_preview" = "Локально";
+ "gifts.transfer.review" = "Проверить передачу";
+ "gifts.transfer.fee" = "Комиссия за передачу: %@";
+diff --git a/resources/localization/sqmrak.lproj/Localizable.strings b/resources/localization/sqmrak.lproj/Localizable.strings
+index ea030f1..0e8e061 100644
+--- a/resources/localization/sqmrak.lproj/Localizable.strings
++++ b/resources/localization/sqmrak.lproj/Localizable.strings
+@@ -553,10 +553,10 @@
+ "gram.balance" = "баланс: 💎 %@ ›";
+ "gram.public.own" = "ваш баланс виден всем, поскольку блокчейн открыт.";
+ "gram.public" = "баланс виден всем, поскольку блокчейн открыт.";
+-"gram.preview.title" = "Локальный просмотр баланса";
+-"gram.preview.badge" = "ЛОКАЛЬНЫЙ ПРОСМОТР";
++"gram.preview.title" = "Деньги";
++"gram.preview.badge" = "ЛОКАЛЬНО";
+ "gram.preview.balance" = "Локально: %@ GRAM ›";
+-"gram.preview.wallet" = "Открыть настоящий кошелёк";
++"gram.preview.wallet" = "Открыть мои деньги";
+ "gram.money" = "перейти к моим деньгам";
+ "gram.receive" = "чтобы получить gram, скопируйте этот адрес или покажите qr-код.";
+ "gram.buy" = "купить за деньги/криптовалюту";
+@@ -3016,6 +3016,6 @@
+ "language.uk" = "Українська";
+ 
+ "gifts.catalog.mine" = "мои";
+-"gifts.catalog.local_preview" = "локальный просмотр";
++"gifts.catalog.local_preview" = "Локально";
+ "gifts.transfer.review" = "проверить передачу";
+ "gifts.transfer.fee" = "комиссия за передачу: %@";
+diff --git a/resources/localization/uk.lproj/Localizable.strings b/resources/localization/uk.lproj/Localizable.strings
+index 2a328fb..6e7a6f3 100644
+--- a/resources/localization/uk.lproj/Localizable.strings
++++ b/resources/localization/uk.lproj/Localizable.strings
+@@ -548,10 +548,10 @@
+ "gram.balance" = "Баланс: 💎 %@ ›";
+ "gram.public.own" = "Через прозорість блокчейну інформація про ваш баланс є публічною.";
+ "gram.public" = "Інформація про баланси в блокчейні є публічною.";
+-"gram.preview.title" = "Локальний перегляд балансу";
+-"gram.preview.badge" = "ЛОКАЛЬНИЙ ПЕРЕГЛЯД";
++"gram.preview.title" = "Гроші";
++"gram.preview.badge" = "ЛОКАЛЬНО";
+ "gram.preview.balance" = "Локально: %@ GRAM ›";
+-"gram.preview.wallet" = "Відкрити справжній гаманець";
++"gram.preview.wallet" = "Відкрити мої гроші";
+ "gram.money" = "Відкрити мої гроші";
+ "gram.receive" = "Щоб отримати GRAM, скопіюйте адресу або покажіть цей QR-код.";
+ "gram.buy" = "Купити за гроші або криптовалюту";
+@@ -2433,7 +2433,7 @@
+ "chat.service.sharing.enabled" = "%@ дозволено копіювання та переадресація";
+ "chat.service.poll.added" = "%@ додано \"%@\" до опитування";
+ "chat.service.poll.removed" = "%@ видалено \"%@\" з опитування";
+-"gifts.card.from" = "Подарунок з %@";
++"gifts.card.from" = "Подарунок від %@";
+ "gifts.card.out" = "Ваш подарунок";
+ "gifts.card.view" = "Переглянути";
+ "chat.sharing.allow" = "Дозволити копіювання";
+@@ -2987,6 +2987,6 @@
+ "language.uk" = "Українська";
+ 
+ "gifts.catalog.mine" = "Мої";
+-"gifts.catalog.local_preview" = "Локальний перегляд";
++"gifts.catalog.local_preview" = "Локально";
+ "gifts.transfer.review" = "Переглянути передачу";
+ "gifts.transfer.fee" = "Комісія за передачу: %@";
+diff --git a/tests/python/test_gram_wallet_card_presentation_source.py b/tests/python/test_gram_wallet_card_presentation_source.py
+index f93f639..973419a 100644
+--- a/tests/python/test_gram_wallet_card_presentation_source.py
++++ b/tests/python/test_gram_wallet_card_presentation_source.py
+@@ -15,7 +15,10 @@ class WalletCardPresentation(unittest.TestCase):
+         local = method("- (void)showGiftAmount:", "- (void)returnToAccount")
+         self.assertIn('NSLocalizedString(@"gram.preview.title", nil)', local)
+         self.assertIn('_previewLabel.hidden = NO;', local)
+-        self.assertIn('_usd.hidden = _address.hidden = _chip.hidden = _holder.hidden = YES;', local)
++        self.assertIn('_usd.hidden = _address.hidden = YES;', local)
++        self.assertIn('_holder.hidden = NO;', local)
++        self.assertIn('_chip.enabled = NO;', local)
++        self.assertIn('_chip.enabled = YES;', method('- (void)returnToAccount', '- (void)moveWallet'))
+         self.assertIn('NSLocalizedString(@"gram.preview.wallet", nil)', local)
+         self.assertNotIn('Fake TG Gifts', local)
+         marker = method("- (void)refreshFakeGramDisplay", "- (void)insertHoursInRows")

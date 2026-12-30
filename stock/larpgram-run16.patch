@@ -1,0 +1,1197 @@
+diff --git a/app/features/chats/exteria_chat_item.m b/app/features/chats/exteria_chat_item.m
+index 334acc9..aca931d 100644
+--- a/app/features/chats/exteria_chat_item.m
++++ b/app/features/chats/exteria_chat_item.m
+@@ -1,4 +1,5 @@
+ #import "exteria_chat_item.h"
++#import "exteria_visual_gram.h"
+ #import "exteria_rich_document.h"
+ #import "exteria_album_layout.h"
+ #import "exteria_platform.h"
+@@ -204,6 +205,8 @@ static UIColor *ExteriaSenderColor(ExteriaPerson *person, long long userId) {
+ 
+ /* what a gift service message says: who gave what, and the note that came with it */
+ static NSString *ExteriaGiftText(ExteriaMessage *message, NSString *who) {
++    NSInteger months = LarpPremiumPreviewMonths(message.gift);
++    if (months) return LarpPremiumPreviewTitle(months);
+     NSString *what = message.giftNumber > 0 ? [NSString stringWithFormat:@"%@ #%d", message.giftTitle, (int)message.giftNumber]
+                                            : (message.giftTitle.length ? message.giftTitle : NSLocalizedString(@"gifts.gift", nil));
+     NSString *price = message.giftStars > 0 ? [NSString stringWithFormat:@" (%@)", ExteriaStarsText(message.giftStars)] : @"";
+@@ -215,6 +218,12 @@ static NSString *ExteriaGiftText(ExteriaMessage *message, NSString *who) {
+ /* the two lines over the note of a gift card: who gave it, and what it is */
+ static void ExteriaGiftCardLines(ExteriaMessage *message, NSString *who, NSString **title, NSString **subtitle) {
+     ExteriaStarGift *gift = message.gift;
++    NSInteger months = LarpPremiumPreviewMonths(gift);
++    if (months) {
++        *title = LarpPremiumPreviewTitle(months);
++        *subtitle = LarpPremiumPreviewNotice();
++        return;
++    }
+     *title = message.outgoing ? NSLocalizedString(@"gifts.card.out", nil) : [NSString stringWithFormat:NSLocalizedString(@"gifts.card.from", nil), who];
+     if (gift.unique && gift.number > 0) {
+         *subtitle = [NSString stringWithFormat:@"%@ #%d", gift.title, (int)gift.number];
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index 755696c..aa9e855 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -9,6 +9,7 @@
+ #import "exteria_platform.h"
+ #import "exteria_theme.h"
+ #import "exteria_visual_gram.h"
++#import "exteria_weak_reference.h"
+ 
+ #define CARD_RADIUS 14.0
+ #define STICKER_SIDE 110.0
+@@ -62,13 +63,22 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+     UIColor *white = [UIColor whiteColor], *ink = ExteriaGiftCardInk(gift);
+     CGFloat inner = width - 24;
+     CGFloat y = 10;
+-    card->_stickerFrame = CGRectMake(floor((width - STICKER_SIDE) / 2), y, STICKER_SIDE, STICKER_SIDE);
+-    y += STICKER_SIDE + 9;
+-    card->_title = [[ExteriaTextLayout layoutForName:title font:ExteriaFontBold(14) color:white width:inner] retain];
++    NSInteger months = LarpPremiumPreviewMonths(gift);
++    BOOL premium = months > 0;
++    CGFloat side = premium ? MAX(0, MIN(inner, 156)) : STICKER_SIDE;
++    if (premium) {
++        title = LarpPremiumPreviewTitle(months);
++        subtitle = LarpPremiumPreviewNotice();
++        y = 2;
++    }
++    card->_stickerFrame = CGRectMake(floor((width - side) / 2), y, side, side);
++    y += side + 9;
++    card->_title = [[ExteriaTextLayout layoutForName:title font:ExteriaFontBold(premium ? 17 : 14) color:white width:inner] retain];
+     card->_titleOrigin = CGPointMake(floor((width - card->_title.size.width) / 2), y);
+     y += ceil(card->_title.size.height) + 3;
+-    card->_subtitle = [[ExteriaTextLayout layoutForName:subtitle font:ExteriaFontRegular(12) color:ink width:inner] retain];
+-    card->_subtitleOrigin = CGPointMake(floor((width - card->_subtitle.size.width) / 2), y);
++    if (premium) card->_subtitle = [[ExteriaTextLayout layoutForText:subtitle entities:nil font:ExteriaFontRegular(15) color:white linkColor:white width:inner maxLines:3 flush:0.5] retain];
++    else card->_subtitle = [[ExteriaTextLayout layoutForName:subtitle font:ExteriaFontRegular(12) color:ink width:inner] retain];
++    card->_subtitleOrigin = CGPointMake(premium ? 12 : floor((width - card->_subtitle.size.width) / 2), y);
+     y += ceil(card->_subtitle.size.height) + 11;
+     if (note.length) {
+         y += 4;
+@@ -226,6 +236,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     NSUInteger _token;
+     BOOL _active;
+     BOOL _played;
++    BOOL _animationReady;
+ }
+ @end
+ 
+@@ -274,6 +285,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     [_layout release];
+     _layout = nil;
+     _played = NO;
++    _animationReady = NO;
+     [_text setSparkling:NO];
+ }
+ 
+@@ -326,7 +338,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+ - (void)loadAnimationOf:(ExteriaMedia *)sticker media:(ExteriaMediaCache *)media token:(NSUInteger)token {
+     ExteriaStarGift *gift = _layout.gift;
+     if (gift.local) {
+-        CGFloat pixels = STICKER_SIDE * ExteriaScreenScale();
++        CGFloat pixels = CGRectGetWidth(_layout.stickerFrame) * ExteriaScreenScale();
+         NSData *poster = gift.localPoster, *artwork = gift.localArtwork;
+         if (poster) _poster.image = ExteriaDecodeImage(poster, pixels);
+         if (!_poster.image && artwork && ExteriaFileFormatOfData(artwork) != ExteriaFileFormatGzip)
+@@ -334,10 +346,16 @@ static UIImage *ExteriaGiftParticleImage(void) {
+         if (artwork && ExteriaFileFormatOfData(artwork) == ExteriaFileFormatGzip) {
+             _lottie = [[ExteriaLottieView alloc] initWithPackedData:artwork key:gift.localRecordId ?: @"VisualGramLocal"];
+             _lottie.frame = _layout.stickerFrame;
+-            _lottie.firstFrameHandler = ^{ if (token == _token) _poster.hidden = YES; };
+-            [_lottie setLoaded:YES];
++            ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++            _lottie.firstFrameHandler = ^{
++                ExteriaGiftCardView *owner = weak.target;
++                if (!owner || token != owner->_token) return;
++                owner->_poster.hidden = YES;
++                owner->_animationReady = YES;
++                [owner playIfDue];
++            };
+             [self insertSubview:_lottie aboveSubview:_poster];
+-            [self playIfDue];
++            [_lottie rewind];
+         }
+         return;
+     }
+@@ -367,13 +385,15 @@ static UIImage *ExteriaGiftParticleImage(void) {
+ 
+ /* the animation plays once, the first time the card is on screen; scrolling back does not run it again */
+ - (void)playIfDue {
+-    if (!_active || _played || !_lottie || ![self animationAllowed]) return;
++    if (!_active || _played || !_lottie || ![self animationAllowed] ||
++        (LarpPremiumPreviewMonths(_layout.gift) && !_animationReady)) return;
+     _played = YES;
+     [_lottie playOnce];
+ }
+ 
+ - (void)setActive:(BOOL)active {
+-    if (active && !_active && _layout.gift.local) _played = NO;
++    if (active && !_active && _layout.gift.local && !LarpPremiumPreviewMonths(_layout.gift)) _played = NO;
++    if (!active && LarpPremiumPreviewMonths(_layout.gift)) [_lottie setPlaying:NO];
+     _active = active;
+     [_text setSparkling:active && [self animationAllowed]];
+     [self playIfDue];
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 081b781..10dce19 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -19,6 +19,7 @@
+ #import <QuartzCore/QuartzCore.h>
+ #import "exteria_avatar_cache.h"
+ #import "exteria_lottie_view.h"
++#import "exteria_image_decoder.h"
+ #import "exteria_media_cache.h"
+ #import "exteria_remote_file.h"
+ #import "exteria_session_profile.h"
+@@ -79,6 +80,9 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+ 
+     NSInteger _collectibles;
+     long long _collectionId;
++    NSMutableDictionary *_premiumMovies;
++    NSInteger _pendingPremiumMonths;
++    NSUInteger _premiumPreviewGeneration;
+     NSString *_next;
+     NSString *_attribute;
+     ExteriaWeakReference *_menuOwner;
+@@ -145,6 +149,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [_filters release];
+     [_visibleGifts release];
+     [_gifts release];
++    [_premiumMovies release];
+     [_switchAttachment release];
+     [_sentHandler release];
+     [super dealloc];
+@@ -308,12 +313,31 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     [self goBack];
+ }
+ 
++- (void)finishPremiumPreviewWithGeneration:(NSUInteger)generation {
++    if (!_pendingPremiumMonths || generation != _premiumPreviewGeneration) return;
++    NSInteger months = _pendingPremiumMonths;
++    _pendingPremiumMonths = 0;
++    if (!self.view.window || self.navigationController.topViewController != self) return;
++    if (LarpPresentPremium(self.session, _dialog, months, _premiumMovies[@(months)])) [self finishSelection];
++    else ExteriaGiftAlert(nil, ExteriaLarpText(@"Check your Premium preview switch.", @"Перевір перемикач перегляду Premium."));
++}
++
+ - (void)premiumTapped:(UIButton *)sender {
+     NSInteger months = sender.tag;
+-    NSString *prompt = [NSString stringWithFormat:ExteriaLarpText(@"Premium for %@ · %ld months", @"Premium для %@ · %ld міс."), _dialog.title, (long)months];
+-    ExteriaConfirmAction(self, prompt, NSLocalizedString(@"gifts.send", nil), ^{
+-        if (LarpPresentPremium(self.session, _dialog, months)) [self finishSelection];
+-        else ExteriaGiftAlert(nil, ExteriaLarpText(@"Check your Premium switch.", @"Перевірте перемикач Premium."));
++    if (_pendingPremiumMonths) return;
++    NSString *prompt = [NSString stringWithFormat:@"%@\n\n%@", LarpPremiumPreviewTitle(months), LarpPremiumPreviewNotice()];
++    ExteriaConfirmAction(self, prompt, ExteriaLarpText(@"Preview", @"Переглянути"), ^{
++        if (_pendingPremiumMonths) return;
++        _pendingPremiumMonths = months;
++        NSUInteger generation = ++_premiumPreviewGeneration;
++        if (_premiumMovies[@(months)]) {
++            [self finishPremiumPreviewWithGeneration:generation];
++            return;
++        }
++        ExteriaWeakReference *weak = _menuOwner;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++            [(ExteriaGiftCatalogController *)weak.target finishPremiumPreviewWithGeneration:generation];
++        });
+     });
+ }
+ 
+@@ -382,7 +406,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+             label.tag = 92+i;
+             label.numberOfLines = 2;
+             label.adjustsFontSizeToFitWidth = YES;
+-            label.text = i ? [NSString stringWithFormat:ExteriaLarpText(@"Give %@ access to exclusive features with Telegram Premium.",@"Відкрийте для %@ ексклюзивні можливості Telegram Premium."),_dialog.title] : ExteriaLarpText(@"Gift Premium",@"Подаруйте Premium");
++            label.text = i ? LarpPremiumPreviewNotice() : ExteriaLarpText(@"Premium preview", @"Перегляд Premium");
+             label.font = i ? ExteriaFontRegular(15) : ExteriaFontSemibold(25);
+             label.textColor = i ? ExteriaColorSecondary() : ExteriaColorTitle();
+             label.textAlignment = NSTextAlignmentCenter;
+@@ -405,7 +429,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+             label.font = ExteriaFontSemibold(14);
+             label.adjustsFontSizeToFitWidth = YES;
+             label.text = [@[ExteriaLarpText(@"3 months",@"3 місяці"),ExteriaLarpText(@"6 months",@"6 місяців"),ExteriaLarpText(@"1 year",@"1 рік")][i] stringByAppendingString:@"\nPremium"];
+-            option.accessibilityLabel = label.text;
++            option.accessibilityLabel = LarpPremiumPreviewTitle(option.tag);
+             [option addSubview:label];
+             for (int j=0;j<2;j++) {
+                 UILabel *cost = [[[UILabel alloc] init] autorelease];
+@@ -454,21 +478,32 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+                 ExteriaMedia *media = files[months];
+                 if (media.stickerFormat != EXTERIA_STICKER_ANIMATED) continue;
+                 [self.media loadDataForFile:media.file completion:^(NSData *data) {
+-                    if (!data.length) return;
++                    if (!data.length || data.length > 512 * 1024 ||
++                        ExteriaFileFormatOfData(data) != ExteriaFileFormatGzip) return;
+                     UIImageView *art = (UIImageView *)[[_offers viewWithTag:months.integerValue] viewWithTag:101];
+                     ExteriaLottieView *movie = [[[ExteriaLottieView alloc] initWithPackedData:data key:media.file.key] autorelease];
+                     if (!art || !movie) return;
++                    if (!_premiumMovies) _premiumMovies = [[NSMutableDictionary alloc] init];
++                    _premiumMovies[months] = data;
+                     [art.superview.superview layoutIfNeeded];
+                     movie.frame = art.bounds;
+                     movie.autoresizingMask = UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleWidth;
+                     ExteriaWeakReference *ref = _menuOwner;
++                    ExteriaWeakReference *weakMovie = [ExteriaWeakReference referenceTo:movie];
+                     movie.firstFrameHandler = ^{
+                         ExteriaGiftCatalogController *owner = ref.target;
+-                        if (owner) [(UIImageView *)[[owner->_offers viewWithTag:months.integerValue] viewWithTag:101] setImage:nil];
++                        if (!owner) return;
++                        UIImageView *image = (UIImageView *)[[owner->_offers viewWithTag:months.integerValue] viewWithTag:101];
++                        ExteriaLottieView *player = weakMovie.target;
++                        if (!image || player.superview != image) return;
++                        image.image = nil;
++                        if (!ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [player playOnce];
+                     };
+                     [art addSubview:movie];
+-                    [movie setLoaded:YES];
+-                    if (!ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [movie playOnce];
++                    [movie rewind];
++                    if (_pendingPremiumMonths == months.integerValue) {
++                        [self finishPremiumPreviewWithGeneration:_premiumPreviewGeneration];
++                    }
+                 }];
+             }
+         }];
+@@ -579,9 +614,13 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         }
+         [tiles addObject:tile];
+     }
++    NSUInteger previous = _visibleGifts.count;
++    BOOL stablePrefix = previous && rows.count >= previous;
++    for (NSUInteger i = 0; stablePrefix && i < previous; i++) stablePrefix = rows[i] == _visibleGifts[i];
+     [_visibleGifts release];
+     _visibleGifts = [rows copy];
+-    [_grid setTiles:tiles];
++    if (stablePrefix && rows.count > previous) [_grid extendTiles:tiles previousCount:previous];
++    else if (!stablePrefix) [_grid setTiles:tiles];
+     NSInteger total = MAX((NSInteger)rows.count,_totalListings);
+     NSString *number = [NSNumberFormatter localizedStringFromNumber:@(total) numberStyle:NSNumberFormatterDecimalStyle];
+     _countLabel.text = [NSString stringWithFormat:ExteriaLarpText(@"%@ listings",@"%@ оголошень"),number];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 36b9d98..d85d139 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -24,6 +24,7 @@
+ #import "exteria_image_decoder.h"
+ #import "exteria_lottie_view.h"
+ #import "exteria_visual_gram.h"
++#import "exteria_lite_mode.h"
+ #import "exteria_platform.h"
+ #import "exteria_theme.h"
+ #import "exteria_user_profile_controller.h"
+@@ -394,6 +395,8 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ 
+ - (NSString *)headline {
+     ExteriaStarGift *gift = _saved.gift;
++    NSInteger months = LarpPremiumPreviewMonths(gift);
++    if (months) return LarpPremiumPreviewTitle(months);
+     if (gift.unique) {
+         if (gift.local && gift.number <= 0) return gift.title.length ? gift.title : NSLocalizedString(@"gifts.gift", nil);
+         return [NSString stringWithFormat:@"%@ %@", gift.title, [self numberText]];
+@@ -404,12 +407,14 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ 
+ - (NSString *)subtitleText {
+     ExteriaStarGift *gift = _saved.gift;
++    if (LarpPremiumPreviewMonths(gift)) return LarpPremiumPreviewNotice();
+     if (gift.unique) return gift.model;
+     return _mine ? NSLocalizedString(@"gifts.detail.mine.note", nil) : nil;
+ }
+ 
+ - (void)fillFacts {
+     ExteriaStarGift *gift = _saved.gift;
++    if (LarpPremiumPreviewMonths(gift)) return;
+     /* a gift of the app is a unique one in look only: it says who sent it, when, and the words that came with it, and none of the facts of a collectible */
+     if (gift.unique && !_saved.customImageName && !gift.local) {
+         NSString *owner = gift.ownerName.length ? gift.ownerName : _ownerName;
+@@ -531,10 +536,16 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+         if (artwork && ExteriaFileFormatOfData(artwork) == ExteriaFileFormatGzip) {
+             _animation = [[ExteriaLottieView alloc] initWithPackedData:artwork key:gift.localRecordId ?: @"VisualGramLocal"];
+             UIImageView *picture = _picture;
+-            _animation.firstFrameHandler = ^{ picture.image = nil; };
++            BOOL premium = LarpPremiumPreviewMonths(gift) > 0;
++            ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:_animation];
++            _animation.firstFrameHandler = ^{
++                picture.image = nil;
++                if (premium && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [(ExteriaLottieView *)weak.target playOnce];
++            };
+             [_scroll addSubview:_animation];
+             [self.view setNeedsLayout];
+-            [_animation setPlaying:YES];
++            if (premium) [_animation rewind];
++            else [_animation setPlaying:YES];
+         }
+         return;
+     }
+diff --git a/app/features/gifts/exteria_gift_grid_view.h b/app/features/gifts/exteria_gift_grid_view.h
+index ef1db08..4b2f9ee 100644
+--- a/app/features/gifts/exteria_gift_grid_view.h
++++ b/app/features/gifts/exteria_gift_grid_view.h
+@@ -107,6 +107,7 @@
+ /* ExteriaGiftTileInfo items; the list keeps its place when more rows are added at the end */
+ - (void)scrollToTop;
+ - (void)setTiles:(NSArray *)tiles;
++- (void)extendTiles:(NSArray *)tiles previousCount:(NSUInteger)count;
+ /* room below the last row, for what floats over the list */
+ @property (nonatomic, assign) CGFloat bottomInset;
+ /* room above the first row, for a bar that floats over the list while the head runs up under it; the list stays at its top when the inset changes there */
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index f2cfd44..ef32600 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -11,6 +11,7 @@
+ #import "exteria_lite_mode.h"
+ #import "exteria_platform.h"
+ #import "exteria_theme.h"
++#import "exteria_weak_reference.h"
+ 
+ #define TILE_GAP 8.0
+ /* a tile never grows past this, so two columns on a phone leave room at the sides instead of filling the screen */
+@@ -71,6 +72,21 @@
+ 
+ @end
+ 
++static NSCache *ExteriaGiftFirstFrames(void) {
++    static NSCache *frames;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        frames = [[NSCache alloc] init];
++        frames.totalCostLimit = 12 * 1024 * 1024;
++        frames.countLimit = 64;
++    });
++    return frames;
++}
++
++static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
++    return fileKey.length && pixels >= 8 ? @[fileKey, @((NSUInteger)ceil(pixels))] : nil;
++}
++
+ /* one gift: a card, its picture, a line of text under it and a smaller one above; a profile card has the picture large and
+    its marks in the corners instead */
+ @interface ExteriaGiftTile : UIView {
+@@ -94,10 +110,14 @@
+     NSUInteger _token;
+     BOOL _onScreen;
+     BOOL _sparkling;
++    BOOL _posterReady;
++    BOOL _playedPoster;
+     ExteriaMedia *_pendingSticker;
+     ExteriaMediaCache *_pendingCache;
+ }
+ - (void)setTileVisible:(BOOL)visible;
++- (void)playPosterIfReady;
++- (void)installPosterData:(NSData *)data key:(NSString *)key cacheKey:(NSArray *)cacheKey token:(NSUInteger)token;
+ - (void)configureWithInfo:(ExteriaGiftTileInfo *)info media:(ExteriaMediaCache *)media avatars:(ExteriaAvatarCache *)avatars;
+ @end
+ 
+@@ -309,21 +329,18 @@
+     _badge.hidden = _card;
+     [self configureMarks:info avatars:avatars];
+     self.alpha = info.dimmed ? 0.5 : 1.0;
+-    _picture.image = nil;
++    _posterReady = NO;
++    _playedPoster = NO;
++    _picture.hidden = NO;
++    _picture.image = info.localImage;
+     [_poster removeFromSuperview];
+     [_poster release];
+     _poster = nil;
+     [self setNeedsLayout];
+     [self layoutIfNeeded];
+     if (info.packedArtwork && info.artworkKey.length) {
+-        _poster = [[ExteriaLottieView alloc] initWithPackedData:info.packedArtwork key:info.artworkKey];
+-        if (_poster) {
+-            _poster.frame = _picture.frame;
+-            [self insertSubview:_poster aboveSubview:_picture];
+-            [_poster setLoaded:YES];
+-            [_poster rewind];
+-            return;
+-        }
++        [self installPosterData:info.packedArtwork key:info.artworkKey cacheKey:nil token:token];
++        return;
+     }
+     if (info.localImage) {
+         _picture.image = info.localImage;
+@@ -335,10 +352,12 @@
+     CGFloat pixels = MAX(pictureFrame.size.width, pictureFrame.size.height) * ExteriaScreenScale();
+     BOOL still = sticker.stickerFormat == EXTERIA_STICKER_STATIC || info.pictureFile != nil;
+     if (!_story && !_card && !still && sticker.stickerFormat == EXTERIA_STICKER_ANIMATED && sticker.file) {
+-        if (sticker.previewFile) {
++        NSArray *key = ExteriaGiftFrameKey(sticker.file.key, pixels);
++        if (key) _picture.image = [ExteriaGiftFirstFrames() objectForKey:key];
++        if (!_picture.image && sticker.previewFile) {
+             _picture.image = [media cachedImageForFile:sticker.previewFile maxSide:pixels];
+             if (!_picture.image) [media loadImageForFile:sticker.previewFile maxSide:pixels completion:^(UIImage *image) {
+-                if (token == _token && !_poster && image) _picture.image = image;
++                if (token == _token && !_posterReady && !_picture.image && image) _picture.image = image;
+             }];
+         }
+         _pendingSticker = [sticker retain];
+@@ -391,7 +410,8 @@
+         [self loadPosterOf:_pendingSticker media:_pendingCache token:_token];
+         [_pendingSticker release]; _pendingSticker = nil;
+         [_pendingCache release]; _pendingCache = nil;
+-    } else if (motion && !_card && !_story) [_poster playOnce];
++    }
++    [self playPosterIfReady];
+     if (_sparkling && motion) {
+         for (int i=0;i<9;i++) {
+             CGFloat x = (0.05+0.11*i)*_price.bounds.size.width;
+@@ -411,19 +431,45 @@
+     }
+ }
+ 
+-/* an animated gift without a usable thumbnail shows the first frame of its animation */
++- (void)playPosterIfReady {
++    if (!_posterReady || _playedPoster || !_onScreen || _card || _story ||
++        ExteriaReduceMotionEnabled() || !ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) return;
++    _playedPoster = YES;
++    [_poster playOnce];
++}
++
++- (void)installPosterData:(NSData *)data key:(NSString *)key cacheKey:(NSArray *)cacheKey token:(NSUInteger)token {
++    if (token != _token || !data.length || _poster) return;
++    _poster = [[ExteriaLottieView alloc] initWithPackedData:data key:key];
++    if (!_poster) return;
++    _poster.frame = _picture.frame;
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    _poster.firstFrameHandler = ^{
++        ExteriaGiftTile *tile = weak.target;
++        if (!tile || token != tile->_token) return;
++        CGImageRef frame = (CGImageRef)tile->_poster.layer.contents;
++        if (!frame) return;
++        if (cacheKey) {
++            NSUInteger cost = CGImageGetBytesPerRow(frame) * CGImageGetHeight(frame);
++            [ExteriaGiftFirstFrames() setObject:[UIImage imageWithCGImage:frame] forKey:cacheKey cost:cost];
++        }
++        tile->_posterReady = YES;
++        tile->_picture.hidden = YES;
++        [tile playPosterIfReady];
++    };
++    [self insertSubview:_poster aboveSubview:_picture];
++    [_poster rewind];
++}
++
++/* Keep the authentic thumbnail beneath the final renderer until the first real frame. */
+ - (void)loadPosterOf:(ExteriaMedia *)sticker media:(ExteriaMediaCache *)media token:(NSUInteger)token {
+     ExteriaRemoteFile *file = sticker.file;
+     if (!file) return;
++    CGFloat pixels = MAX(_picture.bounds.size.width, _picture.bounds.size.height) * ExteriaScreenScale();
++    NSArray *key = !_card && !_story && sticker.stickerFormat == EXTERIA_STICKER_ANIMATED ? ExteriaGiftFrameKey(file.key, pixels) : nil;
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
+     [media loadDataForFile:file completion:^(NSData *data) {
+-        if (token != _token || !data) return;
+-        _poster = [[ExteriaLottieView alloc] initWithPackedData:data key:file.key];
+-        if (!_poster) return;
+-        _picture.image = nil;
+-        _poster.frame = _picture.frame;
+-        [self insertSubview:_poster aboveSubview:_picture];
+-        [_poster setLoaded:YES];
+-        if (_onScreen && !_card && !_story && !ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [_poster playOnce];
++        [(ExteriaGiftTile *)weak.target installPosterData:data key:file.key cacheKey:key token:token];
+     }];
+ }
+ 
+@@ -587,7 +633,7 @@
+     for (ExteriaGiftTile *tile in row.tiles) {
+         CGRect rect = [tile convertRect:tile.bounds toView:_table];
+         CGRect intersection = CGRectIntersection(rect,_table.bounds);
+-        [tile setTileVisible:self.window && !tile.hidden && !CGRectIsNull(intersection) && intersection.size.height >= rect.size.height*0.36];
++        [tile setTileVisible:self.window && !tile.hidden && !CGRectIsNull(intersection) && intersection.size.height > 0 && rect.size.height > 0];
+     }
+ }
+ - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+@@ -603,15 +649,58 @@
+ - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+     for (ExteriaGiftRow *row in _table.visibleCells) [self updateVisibility:row];
+     if ([_delegate respondsToSelector:@selector(giftGrid:didScrollToOffset:)]) [_delegate giftGrid:self didScrollToOffset:scrollView.contentOffset.y];
++    if ((scrollView.dragging || scrollView.decelerating) && _columns > 0 && _tiles.count &&
++        [_delegate respondsToSelector:@selector(giftGridReachedEnd:)]) {
++        NSUInteger rows = (_tiles.count + (NSUInteger)_columns - 1) / (NSUInteger)_columns;
++        if ([_table cellForRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)rows - 1 inSection:0]]) {
++            [_delegate giftGridReachedEnd:self];
++        }
++    }
+ }
+ 
+ - (void)scrollToTop {
+     [_table setContentOffset:CGPointMake(0, -_table.contentInset.top) animated:NO];
+ }
+ 
++// Keep playing cells alive when another page arrives. Only the tail can change.
++- (void)extendTiles:(NSArray *)tiles previousCount:(NSUInteger)count {
++    if (_columns <= 0 || !count || count != _tiles.count || tiles.count <= count) {
++        [self setTiles:tiles];
++        return;
++    }
++    NSUInteger columns = (NSUInteger)_columns;
++    NSInteger oldRows = (count + columns - 1) / columns;
++    NSInteger newRows = (tiles.count + columns - 1) / columns;
++    if ([_table numberOfRowsInSection:0] != oldRows) { [self setTiles:tiles]; return; }
++    NSMutableArray *added = [NSMutableArray array];
++    for (NSInteger i = oldRows; i < newRows; i++) [added addObject:[NSIndexPath indexPathForRow:i inSection:0]];
++    NSArray *next = [tiles copy];
++    [UIView performWithoutAnimation:^{
++        if (added.count) [_table beginUpdates];
++        [_tiles release];
++        _tiles = next;
++        if (added.count) {
++            [_table insertRowsAtIndexPaths:added withRowAnimation:UITableViewRowAnimationNone];
++            [_table endUpdates];
++        }
++        if (count % columns) {
++            NSIndexPath *path = [NSIndexPath indexPathForRow:oldRows - 1 inSection:0];
++            ExteriaGiftRow *tail = (ExteriaGiftRow *)[_table cellForRowAtIndexPath:path];
++            for (NSUInteger i = count % columns; i < columns && i < tail.tiles.count; i++) {
++                NSUInteger index = (oldRows - 1) * columns + i;
++                ExteriaGiftTile *tile = tail.tiles[i];
++                if (index < _tiles.count && (tile.hidden || tile.tag != (NSInteger)index))
++                    [self configureTile:tile atIndex:(NSInteger)index column:(NSInteger)i];
++            }
++            if (tail) [self updateVisibility:tail];
++        }
++    }];
++}
++
+ - (void)setTiles:(NSArray *)tiles {
++    NSArray *next = [tiles copy];
+     [_tiles release];
+-    _tiles = [tiles copy];
++    _tiles = next;
+     [_table reloadData];
+ }
+ 
+@@ -653,6 +742,13 @@
+     return [self tileHeight] + TILE_GAP;
+ }
+ 
++- (void)configureTile:(ExteriaGiftTile *)tile atIndex:(NSInteger)index column:(NSInteger)column {
++    tile.hidden = NO;
++    tile.tag = index;
++    tile.frame = CGRectMake(_margin + (CGFloat)column * (_tileWidth + TILE_GAP), 0, _tileWidth, [self tileHeight]);
++    [tile configureWithInfo:[_tiles objectAtIndex:(NSUInteger)index] media:_media avatars:_avatars];
++}
++
+ - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+     static NSString *identifier = @"gifts";
+     ExteriaGiftRow *row = (ExteriaGiftRow *)[tableView dequeueReusableCellWithIdentifier:identifier];
+@@ -666,13 +762,11 @@
+         ExteriaGiftTile *tile = [row.tiles objectAtIndex:(NSUInteger)i];
+         NSInteger index = indexPath.row * _columns + i;
+         if (i >= _columns || index >= (NSInteger)_tiles.count) {
++            [tile setTileVisible:NO];
+             tile.hidden = YES;
+             continue;
+         }
+-        tile.hidden = NO;
+-        tile.tag = index;
+-        tile.frame = CGRectMake(_margin + (CGFloat)i * (_tileWidth + TILE_GAP), 0, _tileWidth, [self tileHeight]);
+-        [tile configureWithInfo:[_tiles objectAtIndex:(NSUInteger)index] media:_media avatars:_avatars];
++        [self configureTile:tile atIndex:index column:i];
+     }
+     if ((indexPath.row + 1) * _columns >= (NSInteger)_tiles.count && [_delegate respondsToSelector:@selector(giftGridReachedEnd:)]) {
+         [_delegate giftGridReachedEnd:self];
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 086d112..7f35e8f 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -170,6 +170,7 @@ static NSString *day_text(const exteria_work_hours *hours, int day, int offset,
+     ExteriaEmojiLabel *_holder;
+     UILabel *_unit;
+     UILabel *_usd;
++    UILabel *_previewLabel;
+     UILabel *_glint;
+     UIButton *_chip;
+     UIButton *_money;
+@@ -278,23 +279,29 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [_scroll setContentOffset:CGPointZero animated:NO];
+ }
+ - (void)showGiftAmount:(NSString *)amount {
++    if (_sample) return;
+     _sample = YES;
+-    _title.text = @"Fake TG Gifts";
++    _title.text = NSLocalizedString(@"gram.preview.title", nil);
+     _accountAmount = [_balance.text copy];
+-    _balance.text = amount;
+-    _usd.hidden = YES;
+-    _address.hidden = YES;
+-    _chip.hidden = YES;
++    NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
++    _balance.text = [(amount.length ? amount : @"0") stringByReplacingOccurrencesOfString:@"." withString:separator];
++    _previewLabel.hidden = NO;
++    _usd.hidden = _address.hidden = _chip.hidden = _holder.hidden = YES;
+     [_money removeTarget:self action:@selector(openMoney) forControlEvents:UIControlEventTouchUpInside];
+-    [_money setTitle:ExteriaLarpText(@"Open wallet",@"Відкрити гаманець") forState:UIControlStateNormal];
++    [_money setTitle:NSLocalizedString(@"gram.preview.wallet", nil) forState:UIControlStateNormal];
+     [_money addTarget:self action:@selector(returnToAccount) forControlEvents:UIControlEventTouchUpInside];
+ }
+ - (void)returnToAccount {
+     if (!_sample) return;
+     _sample = NO;
+-    _address.hidden = _chip.hidden = _usd.hidden = NO;
++    _previewLabel.hidden = YES;
++    _address.hidden = _usd.hidden = _holder.hidden = NO;
++    _chip.hidden = _receive == nil;
+     _balance.text = _accountAmount;
++    [_accountAmount release];
++    _accountAmount = nil;
+     [_money removeTarget:self action:@selector(returnToAccount) forControlEvents:UIControlEventTouchUpInside];
++    [self setupWalletDecoration];
+     [self openOverview];
+ }
+ - (void)moveWallet:(UILongPressGestureRecognizer *)gesture {
+@@ -360,6 +367,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)action {
++    if (_sample) return;
+     if (_account) {
+         [UIPasteboard generalPasteboard].string = _account;
+         [_action setTitle:NSLocalizedString(@"profile.copied", nil) forState:UIControlStateNormal];
+@@ -578,7 +586,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ 
+ - (void)chooseWalletDecoration {
+     NSString *key = [self walletDecorationKey];
+-    if (!key || !self.window || _closing) return;
++    if (_sample || !key || !self.window || _closing) return;
+     for (UIView *view in self.subviews) if ([view isKindOfClass:[ExteriaSheet class]]) return;
+     NSArray *presets = LarpWalletDecorations();
+     NSMutableArray *choices = [NSMutableArray arrayWithObject:NSLocalizedString(@"gram.decoration.none", nil)];
+@@ -615,12 +623,12 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)setupWalletDecoration {
+-    if (!_card || _decorate || ![self walletDecorationKey]) return;
++    if (_sample || !_card || _decorate || ![self walletDecorationKey]) return;
+     _decalPosition = [[NSUserDefaults standardUserDefaults] integerForKey:[[self walletDecorationKey] stringByAppendingString:@".position"]];
+     _decorate = detail_button(_panel, self, @selector(chooseWalletDecoration));
+-    [_decorate setImage:ExteriaSymbolImage(ExteriaSymbolSticker, 22, [UIColor whiteColor]) forState:UIControlStateNormal];
+-    _decorate.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+-    _decorate.layer.cornerRadius = 22;
++    [_decorate setTitle:NSLocalizedString(@"gram.decoration.title", nil) forState:UIControlStateNormal];
++    [_decorate setTitleColor:[UIColor colorWithWhite:1 alpha:.78] forState:UIControlStateNormal];
++    _decorate.titleLabel.font = ExteriaFontSemibold(13);
+     _decorate.accessibilityLabel = NSLocalizedString(@"gram.decoration.title", nil);
+     _decorate.accessibilityHint = NSLocalizedString(@"gram.decoration.note", nil);
+     _cardDecoration = detail_label(_card, [UIFont systemFontOfSize:28], [UIColor whiteColor]);
+@@ -649,10 +657,8 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _title.font = ExteriaFontRegular(14);
+     _title.textColor = [UIColor colorWithWhite:1 alpha:0.72];
+     _body.textColor = [UIColor whiteColor];
+-    [_close setTitle:nil forState:UIControlStateNormal];
+-    [_close setImage:ExteriaSymbolImage(ExteriaSymbolClose,20,[UIColor whiteColor]) forState:UIControlStateNormal];
+-    _close.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
+-    _close.layer.cornerRadius = 22;
++    [_close setTitleColor:[UIColor colorWithWhite:1 alpha:.78] forState:UIControlStateNormal];
++    _close.titleLabel.font = ExteriaFontSemibold(13);
+     _close.accessibilityLabel = NSLocalizedString(@"story.close",nil);
+     [_action setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+     _money = detail_button(_panel, self, @selector(openMoney));
+@@ -704,6 +710,12 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _usd.numberOfLines = 1;
+     _usd.textAlignment = ExteriaTextAlignmentLeft;
+     _usd.adjustsFontSizeToFitWidth = YES;
++    _previewLabel = detail_label(_card, ExteriaFontSemibold(11), [UIColor whiteColor]);
++    _previewLabel.text = NSLocalizedString(@"gram.preview.badge", nil);
++    _previewLabel.textAlignment = ExteriaTextAlignmentLeft;
++    _previewLabel.numberOfLines = 1;
++    _previewLabel.adjustsFontSizeToFitWidth = YES;
++    _previewLabel.hidden = YES;
+     if (!wallet.balance) _usd.text = LarpUSD(0);
+     else {
+         ExteriaWeakReference *weak = _weak;
+@@ -731,11 +743,18 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _chip.layer.cornerRadius = 9;
+     _chip.accessibilityLabel = NSLocalizedString(@"profile.qr", nil);
+     [_chip setImage:ExteriaSymbolImage(ExteriaSymbolQr, 22, ExteriaColorOfRGB(0x34506b)) forState:UIControlStateNormal];
+-    _address = detail_label(_card, [UIFont fontWithName:@"Courier-Bold" size:10], [UIColor colorWithWhite:0 alpha:0.52]);
++    _address = detail_label(_card, [UIFont fontWithName:@"Courier-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10], ExteriaColorOfRGB(0x082f5a));
+     _address.transform = CGAffineTransformMakeRotation(M_PI_2);
+     _address.numberOfLines = 2;
+-    NSUInteger split = MIN(24,_account.length);
+-    _address.text = [NSString stringWithFormat:@"%@\n%@", [_account substringToIndex:split], [_account substringFromIndex:split]];
++    // Group only the display string; QR and copy still use the unchanged address.
++    NSMutableString *code = [NSMutableString string];
++    for (NSUInteger i = 0; i < _account.length; i += 4) {
++        if (i) [code appendString:i == 24 ? @"\n" : @" "];
++        [code appendString:[_account substringWithRange:NSMakeRange(i, MIN(4, _account.length - i))]];
++    }
++    _address.text = code;
++    _address.accessibilityLabel = _account;
++    _address.isAccessibilityElement = YES;
+     [_action setTitle:NSLocalizedString(@"gram.copy", nil) forState:UIControlStateNormal];
+     NSString *url = [@"ton://transfer/" stringByAppendingString:_account];
+     uint8_t modules[EXTERIA_QR_MAX_MODULES];
+@@ -830,7 +849,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)toggleQR {
+-    if (!_receive || !self.window || _closing || _receiveTransitioning) return;
++    if (_sample || !_receive || !self.window || _closing || _receiveTransitioning) return;
+     BOOL opening = _receive.hidden;
+     BOOL motion = LarpWalletAllowsMotion();
+     if (opening) [self layoutReceive];
+@@ -864,11 +883,13 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)copyAddress {
++    if (_sample) return;
+     [UIPasteboard generalPasteboard].string = _account;
+     [_copy setTitle:NSLocalizedString(@"profile.copied", nil) forState:UIControlStateNormal];
+ }
+ 
+ - (void)buy {
++    if (_sample) return;
+     NSUInteger generation = _receiveGeneration;
+     _buy.enabled = NO;
+     ExteriaWeakReference *weak = _weak;
+@@ -887,6 +908,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ }
+ 
+ - (void)openMoney {
++    if (_sample) return;
+     if (!_session) {
+         [UIPasteboard generalPasteboard].string = _account;
+         [_money setTitle:NSLocalizedString(@"profile.copied", nil) forState:UIControlStateNormal];
+@@ -918,9 +940,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         CGFloat height = floor(inner * 0.595);
+         CGFloat top = 0;
+         if (@available(iOS 11.0,*)) top = self.safeAreaInsets.top;
+-        _close.frame = CGRectMake(6,MAX(8,top),44,44);
+-        _decorate.frame = CGRectMake(MAX(0,width - 50),MAX(8,top),44,44);
+-        _title.frame = CGRectMake(56, MAX(8,top), MAX(0,width - 112), 58);
++        _title.frame = CGRectMake(28, MAX(8,top), MAX(0,width - 56), 58);
+         y = _overview ? CGRectGetMaxY(_title.frame)+6 : MAX(CGRectGetMaxY(_title.frame) + 10, floor((screen - height) / 2));
+         _card.layer.transform = CATransform3DIdentity;
+         _diamond.layer.transform = CATransform3DIdentity;
+@@ -940,19 +960,22 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         _gradient.frame = _card.bounds;
+         [CATransaction commit];
+         _diamond.frame = CGRectMake(20, height / 2 - 29, 24, 24);
+-        CGFloat available = MAX(0,inner - (inner < 240 ? 117 : 148));
++        CGFloat chipWidth = inner < 240 ? 44 : 52;
++        CGFloat chipX = MAX(0,inner - chipWidth - 39);
++        CGFloat available = MAX(0, (_sample ? inner - 20 : chipX - 8) - 50);
+         CGFloat natural = ExteriaStringSize(_balance.text, ExteriaFontSemibold(23)).width + ExteriaStringSize(_unit.text, ExteriaFontSemibold(23)).width + 8;
+         CGFloat fontSize = MAX(11, MIN(22, floor(23 * available / MAX(1,natural))));
+         _balance.font = _unit.font = ExteriaFontSemibold(fontSize);
+         _glint.font = _unit.font;
+-        CGFloat unitWidth = ceil(ExteriaStringSize(_unit.text, _unit.font).width) + 2;
+-        CGFloat valueWidth = MAX(0,MIN(available - unitWidth - 5, ceil(ExteriaStringSize(_balance.text, _balance.font).width) + 2));
++        CGFloat unitWidth = MIN(available,ceil(ExteriaStringSize(_unit.text, _unit.font).width) + 2);
++        CGFloat valueGap = MIN(5,available - unitWidth);
++        CGFloat valueWidth = MAX(0,MIN(available - unitWidth - valueGap, ceil(ExteriaStringSize(_balance.text, _balance.font).width) + 2));
+         _balance.frame = CGRectMake(50, height / 2 - 35, valueWidth, 36);
+         // Use only the unoccupied band above the balance/diamond. On a compact
+         // card, hide the decal rather than covering the amount or other data.
+         CGFloat decorSide = MAX(0, MIN(32, MIN(inner - 40, CGRectGetMinY(_balance.frame) - 12)));
+-        _ownedGiftDecoration.hidden = decorSide < 18 || !_ownedGiftDecoration.image;
+-        _cardDecoration.hidden = decorSide < 18 || !_cardDecoration.text.length || _ownedGiftDecoration.image != nil;
++        _ownedGiftDecoration.hidden = decorSide < 18 || !_ownedGiftDecoration.image || _sample;
++        _cardDecoration.hidden = decorSide < 18 || !_cardDecoration.text.length || _ownedGiftDecoration.image != nil || _sample;
+         _cardDecoration.frame = CGRectMake(20, 8, decorSide, decorSide);
+         _ownedGiftDecoration.frame = _cardDecoration.frame;
+         if (!_ownedGiftDecoration.hidden && inner >= 260) {
+@@ -960,7 +983,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+             _ownedGiftDecoration.frame = CGRectMake(_decalPosition == 1 ? 16 : _decalPosition == 2 ? (inner-side)/2 : inner-side-44,4,side,side);
+         }
+         _cardDecoration.font = [UIFont systemFontOfSize:MAX(10, decorSide * 0.86)];
+-        _unit.frame = CGRectMake(CGRectGetMaxX(_balance.frame) + 5, _balance.frame.origin.y, unitWidth, 36);
++        _unit.frame = CGRectMake(CGRectGetMaxX(_balance.frame) + valueGap, _balance.frame.origin.y, unitWidth, 36);
+         _glint.frame = _unit.frame;
+         [CATransaction begin];
+         [CATransaction setDisableActions:YES];
+@@ -969,13 +992,20 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         [CATransaction commit];
+         _usd.frame = CGRectMake(20, height / 2 + 6, MAX(0,inner - 120), 21);
+         _holder.frame = CGRectMake(20, height - 38, MAX(0,inner - 66), 26);
+-        _address.bounds = CGRectMake(0, 0, height - 14, 28);
+-        _address.center = CGPointMake(inner - 18, height / 2);
+-        CGFloat chipWidth = inner < 240 ? 42 : 48;
+-        _chip.frame = CGRectMake(MAX(0,inner - chipWidth - (inner < 240 ? 26 : 40)), height / 2 - 25, chipWidth, 44);
++        _previewLabel.frame = _usd.frame;
++        CGFloat addressWidth = MAX(0,height - 18);
++        UIFont *addressFont = [UIFont fontWithName:@"Courier-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10];
++        CGFloat addressTextWidth = 1;
++        for (NSString *line in [_address.text componentsSeparatedByString:@"\n"])
++            addressTextWidth = MAX(addressTextWidth, ExteriaStringSize(line,addressFont).width);
++        CGFloat addressFontSize = MAX(6, MIN(10, floor(10 * (addressWidth - 3) / addressTextWidth)));
++        _address.font = [UIFont fontWithName:@"Courier-Bold" size:addressFontSize] ?: [UIFont boldSystemFontOfSize:addressFontSize];
++        _address.bounds = CGRectMake(0, 0, addressWidth, 28);
++        _address.center = CGPointMake(inner - 17, height / 2);
++        _chip.frame = CGRectMake(chipX, height / 2 - 22, chipWidth, 44);
+         y = CGRectGetMaxY(_card.frame) + 14;
+         _action.hidden = !_money.hidden;
+-        if (!_money.hidden) y = MAX(y, screen - bottom - 68);
++        if (!_money.hidden) y = MAX(y, screen - bottom - 112);
+         [self layoutReceive];
+     }
+     if (_money && !_money.hidden) {
+@@ -994,7 +1024,15 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+             y += 44;
+         }
+     }
+-    if (!_card) {
++    if (_card) {
++        _decorate.hidden = _sample;
++        BOOL decorationVisible = _decorate && !_decorate.hidden;
++        CGFloat span = MAX(0,width - 24);
++        CGFloat slot = decorationVisible ? floor(span / 2) : span;
++        _close.frame = CGRectMake(12, y, slot, 44);
++        _decorate.frame = CGRectMake(12 + slot, y, span - slot, 44);
++        y += 44;
++    } else {
+         _close.frame = CGRectMake(12, y, width - 24, 44);
+         y += 44;
+     }
+@@ -1180,6 +1218,13 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [self removeFromSuperview];
+ }
+ 
++- (BOOL)accessibilityPerformEscape {
++    if (_closing) return YES;
++    if (_receive && !_receive.hidden) [self toggleQR];
++    else [self close];
++    return YES;
++}
++
+ - (void)close {
+     if (_closing) return;
+     _closing = YES;
+@@ -1328,22 +1373,15 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ }
+ 
+ - (void)refreshFakeGramDisplay {
+-    if (!_own || !_session || !ExteriaFakeGiftsEnabled(_session)) return;
++    if (!_own || !_session || !ExteriaFakeGiftsEnabled(_session)) { [self updateBalance]; return; }
+     NSString *balance = ExteriaFakeGramBalance(_session);
+     if (!balance.length) balance = @"0";
+     NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
+     balance = [balance stringByReplacingOccurrencesOfString:@"." withString:separator];
+     self.hidden = NO;
+-    NSString *title = [NSString stringWithFormat:NSLocalizedString(@"gram.balance", nil), balance];
++    NSString *title = [NSString stringWithFormat:NSLocalizedString(@"gram.preview.balance", nil), balance];
+     NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:title attributes:@{
+         NSForegroundColorAttributeName:ExteriaColorTitle(), NSFontAttributeName:ExteriaFontSemibold(12)}] autorelease];
+-    NSRange diamond = [title rangeOfString:@"\U0001f48e"];
+-    if (diamond.location != NSNotFound && [NSTextAttachment class]) {
+-        NSTextAttachment *icon = [[[NSTextAttachment alloc] init] autorelease];
+-        icon.image = LarpGramDiamond(11);
+-        icon.bounds = CGRectMake(0,-1,11,11);
+-        [line replaceCharactersInRange:diamond withAttributedString:[NSAttributedString attributedStringWithAttachment:icon]];
+-    }
+     [_gram setAttributedTitle:line forState:UIControlStateNormal];
+     _gram.accessibilityLabel = title;
+ }
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 217345e..1afcebc 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -24,7 +24,10 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+    the Fake TG Gifts switch. Nothing here talks to Telegram: no payments, no gift sending, no profile edits. */
+ BOOL ExteriaFakeGiftsEnabled(ExteriaSession *session);
+ BOOL LarpPremiumEnabled(ExteriaSession *session);
+-BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months);
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation);
++NSInteger LarpPremiumPreviewMonths(ExteriaStarGift *gift);
++NSString *LarpPremiumPreviewTitle(NSInteger months);
++NSString *LarpPremiumPreviewNotice(void);
+ /* sessionless check against the active account, main thread only (profile feed tiles) */
+ BOOL ExteriaFakeGiftsEnabledForActiveAccount(void);
+ 
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index b23818e..1ba50b6 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -528,7 +528,20 @@ UIImage *LarpPremiumBox(NSInteger months) {
+     return image;
+ }
+ 
+-BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months) {
++NSInteger LarpPremiumPreviewMonths(ExteriaStarGift *gift) {
++    if (!gift.local) return 0;
++    if (gift.row.catalog_id != 0 || ![gift.title hasPrefix:@"Premium · "]) return 0;
++    NSInteger months = [[gift.title substringFromIndex:[@"Premium · " length]] integerValue];
++    return (months == 3 || months == 6 || months == 12) ? months : 0;
++}
++NSString *LarpPremiumPreviewTitle(NSInteger months) {
++    return [NSString stringWithFormat:VGT(@"Premium preview · %ld mo.", @"Перегляд Premium · %ld міс."), (long)months];
++}
++NSString *LarpPremiumPreviewNotice(void) {
++    return VGT(@"Only on this device. No subscription was sent.", @"Лише на цьому пристрої. Підписку не надіслано.");
++}
++
++BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSInteger months, NSData *animation) {
+     if (!LarpPremiumEnabled(session) || dialog.peerId <= 0 || dialog.kind != EXTERIA_DIALOG_USER ||
+         (months != 3 && months != 6 && months != 12)) return NO;
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -538,10 +551,12 @@ BOOL LarpPresentPremium(ExteriaSession *session, ExteriaDialog *dialog, NSIntege
+     NSData *art = star ? VGData(UIImagePNGRepresentation(star), VGMaxModelBytes) : nil;
+     if (!identifier || !state || !art) return NO;
+     NSString *title = [NSString stringWithFormat:VGT(@"Premium · %ld months", @"Premium · %ld міс."), (long)months];
++    NSData *packed = VGData(animation, VGMaxModelBytes);
++    if (ExteriaFileFormatOfData(packed) != ExteriaFileFormatGzip) packed = nil;
+     NSDictionary *record = @{@"premium":@YES, @"peer":@(dialog.peerId), @"date":[NSDate date],
+         @"id":identifier, @"fromId":@(account), @"title":title, @"catalog":@0, @"stars":@0,
+-        @"animation":art, @"poster":art, @"hasGround":@YES, @"unique":@YES,
+-        @"center":@0x9563ee, @"edge":@0x373281, @"patternColor":@0xf0dcff};
++        @"animation":packed ?: art, @"poster":art, @"hasGround":@YES, @"unique":@YES,
++        @"center":@0x459e90, @"edge":@0x327b71, @"patternColor":@0xf0dcff};
+     NSMutableArray *sent = [NSMutableArray arrayWithArray:state[@"sent"] ?: @[]];
+     [sent insertObject:record atIndex:0];
+     while (sent.count > VGMaxSent) [sent removeLastObject];
+diff --git a/resources/localization/en.lproj/Localizable.strings b/resources/localization/en.lproj/Localizable.strings
+index 535f669..adad577 100644
+--- a/resources/localization/en.lproj/Localizable.strings
++++ b/resources/localization/en.lproj/Localizable.strings
+@@ -551,6 +551,10 @@
+ "gram.balance" = "Balance: 💎 %@ ›";
+ "gram.public.own" = "Your balance is public because the blockchain is transparent.";
+ "gram.public" = "Balances are public on the blockchain.";
++"gram.preview.title" = "Local balance preview";
++"gram.preview.badge" = "LOCAL PREVIEW";
++"gram.preview.balance" = "Local: %@ GRAM ›";
++"gram.preview.wallet" = "Open real wallet";
+ "gram.money" = "Go to My Money";
+ "gram.receive" = "To receive GRAM, copy this address or show this QR code.";
+ "gram.buy" = "Buy with cash or crypto";
+diff --git a/resources/localization/ru.lproj/Localizable.strings b/resources/localization/ru.lproj/Localizable.strings
+index 8ad189c..7043101 100644
+--- a/resources/localization/ru.lproj/Localizable.strings
++++ b/resources/localization/ru.lproj/Localizable.strings
+@@ -552,6 +552,10 @@
+ "gram.balance" = "Баланс: 💎 %@ ›";
+ "gram.public.own" = "Ваш баланс виден всем, поскольку блокчейн открыт.";
+ "gram.public" = "Баланс виден всем, поскольку блокчейн открыт.";
++"gram.preview.title" = "Локальный просмотр баланса";
++"gram.preview.badge" = "ЛОКАЛЬНЫЙ ПРОСМОТР";
++"gram.preview.balance" = "Локально: %@ GRAM ›";
++"gram.preview.wallet" = "Открыть настоящий кошелёк";
+ "gram.money" = "Перейти к моим деньгам";
+ "gram.receive" = "Чтобы получить GRAM, скопируйте этот адрес или покажите QR-код.";
+ "gram.buy" = "Купить за деньги/криптовалюту";
+diff --git a/resources/localization/sqmrak.lproj/Localizable.strings b/resources/localization/sqmrak.lproj/Localizable.strings
+index a7e4500..c7206a4 100644
+--- a/resources/localization/sqmrak.lproj/Localizable.strings
++++ b/resources/localization/sqmrak.lproj/Localizable.strings
+@@ -553,6 +553,10 @@
+ "gram.balance" = "баланс: 💎 %@ ›";
+ "gram.public.own" = "ваш баланс виден всем, поскольку блокчейн открыт.";
+ "gram.public" = "баланс виден всем, поскольку блокчейн открыт.";
++"gram.preview.title" = "Локальный просмотр баланса";
++"gram.preview.badge" = "ЛОКАЛЬНЫЙ ПРОСМОТР";
++"gram.preview.balance" = "Локально: %@ GRAM ›";
++"gram.preview.wallet" = "Открыть настоящий кошелёк";
+ "gram.money" = "перейти к моим деньгам";
+ "gram.receive" = "чтобы получить gram, скопируйте этот адрес или покажите qr-код.";
+ "gram.buy" = "купить за деньги/криптовалюту";
+diff --git a/resources/localization/uk.lproj/Localizable.strings b/resources/localization/uk.lproj/Localizable.strings
+index 709f2ef..9ffc42c 100644
+--- a/resources/localization/uk.lproj/Localizable.strings
++++ b/resources/localization/uk.lproj/Localizable.strings
+@@ -548,6 +548,10 @@
+ "gram.balance" = "Баланс: 💎 %@ ›";
+ "gram.public.own" = "Через прозорість блокчейну інформація про ваш баланс є публічною.";
+ "gram.public" = "Інформація про баланси в блокчейні є публічною.";
++"gram.preview.title" = "Локальний перегляд балансу";
++"gram.preview.badge" = "ЛОКАЛЬНИЙ ПЕРЕГЛЯД";
++"gram.preview.balance" = "Локально: %@ GRAM ›";
++"gram.preview.wallet" = "Відкрити справжній гаманець";
+ "gram.money" = "Перейти до моїх Грошей";
+ "gram.receive" = "Щоб отримати GRAM, скопіюйте адресу або покажіть цей QR-код.";
+ "gram.buy" = "Купити за гроші або криптовалюту";
+diff --git a/tests/python/test_gram_wallet_card_presentation_source.py b/tests/python/test_gram_wallet_card_presentation_source.py
+new file mode 100644
+index 0000000..c712862
+--- /dev/null
++++ b/tests/python/test_gram_wallet_card_presentation_source.py
+@@ -0,0 +1,94 @@
++"""GRAM card layout/source checks. UIKit rendering still requires a device."""
++import re
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++PROFILE = (ROOT / "app/features/profile/exteria_profile_details.m").read_text(encoding="utf-8")
++
++def method(start, end):
++    i = PROFILE.index(start)
++    return PROFILE[i:PROFILE.index(end, i + len(start))]
++
++class WalletCardPresentation(unittest.TestCase):
++    def test_local_card_and_profile_are_explicit(self):
++        local = method("- (void)showGiftAmount:", "- (void)returnToAccount")
++        self.assertIn('NSLocalizedString(@"gram.preview.title", nil)', local)
++        self.assertIn('_previewLabel.hidden = NO;', local)
++        self.assertIn('_usd.hidden = _address.hidden = _chip.hidden = _holder.hidden = YES;', local)
++        self.assertIn('NSLocalizedString(@"gram.preview.wallet", nil)', local)
++        self.assertNotIn('Fake TG Gifts', local)
++        marker = method("- (void)refreshFakeGramDisplay", "- (void)insertHoursInRows")
++        self.assertIn('NSLocalizedString(@"gram.preview.balance", nil)', marker)
++        self.assertNotIn('NSLocalizedString(@"gram.balance", nil)', marker)
++        self.assertIn('[self updateBalance]; return;', marker)
++        self.assertIn('_gram.accessibilityLabel = title;', marker)
++
++    def test_local_controls_never_reach_real_wallet_operations(self):
++        for start, end in [
++            ('- (void)action {', '- (long long)walletDecorationAccount'),
++            ('- (void)toggleQR {', '- (void)copyAddress'),
++            ('- (void)copyAddress {', '- (void)buy'),
++            ('- (void)buy {', '- (void)openMoney'),
++            ('- (void)openMoney {', '- (void)layoutSubviews'),
++        ]:
++            with self.subTest(start=start):
++                self.assertRegex(method(start, end), r'if \(_sample\b')
++        restore = method('- (void)returnToAccount', '- (void)moveWallet')
++        self.assertIn('_sample = NO;', restore)
++        self.assertIn('_chip.hidden = _receive == nil;', restore)
++        self.assertLess(restore.index('_sample = NO;'), restore.index('[self openOverview];'))
++
++    def test_real_wallet_reads_and_qr_unchanged(self):
++        wallet = method('- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {', '- (void)layoutReceive')
++        self.assertIn('initWithBytes:wallet.address length:strnlen(wallet.address,sizeof(wallet.address))', wallet)
++        self.assertIn('int64_t visible = exteria_gram_display_balance(wallet.balance);', wallet)
++        self.assertIn('[session loadGramUsdRate:', wallet)
++        self.assertIn('NSString *url = [@"ton://transfer/" stringByAppendingString:_account];', wallet)
++        self.assertIn('exteria_qr_encode_min_version((const uint8_t *)url.UTF8String', wallet)
++        self.assertIn('[code appendString:[_account substringWithRange:', wallet)
++        self.assertIn('_address.accessibilityLabel = _account;', wallet)
++        self.assertIn('detail_button(_card, self, @selector(toggleQR))', wallet)
++        self.assertIn('[UIPasteboard generalPasteboard].string = _account;', method('- (void)copyAddress {','- (void)buy'))
++        self.assertIn('[_session loadGramPurchaseForAddress:_account completion:', method('- (void)buy {','- (void)openMoney'))
++
++    def test_close_and_decorate_use_footer_hit_areas(self):
++        layout = method('- (void)layoutSubviews {','- (BOOL)animateCardOpening:')
++        self.assertNotIn('_close.frame = CGRectMake(6,MAX(8,top)', layout)
++        self.assertIn('_close.frame = CGRectMake(12, y, slot, 44);', layout)
++        self.assertIn('_decorate.frame = CGRectMake(12 + slot, y, span - slot, 44);', layout)
++        self.assertIn('_decorate.hidden = _sample;', layout)
++        escape = method('- (BOOL)accessibilityPerformEscape {','- (void)close {')
++        self.assertIn('[self toggleQR];', escape)
++        self.assertIn('[self close];', escape)
++
++    def test_wallet_content_and_footer_geometry(self):
++        # Model the production frames; standard phone and tablet widths plus
++        # compact layouts. Verify clearance, not device text rasterisation.
++        for width in range(280, 1025):
++            panel = max(0,min(480,width-24))
++            inner = max(0,panel-12)
++            h = int(inner * 0.595)
++            chip_w = 44 if inner < 240 else 52
++            chip_x = max(0,inner-chip_w-39)
++            code_min_x = inner-17-14
++            avail = max(0,chip_x-8-50)
++            self.assertLessEqual(50+avail, chip_x-8)
++            self.assertLessEqual(chip_x+chip_w+8, code_min_x)
++            self.assertGreaterEqual(h-18, 120)
++            span = panel-24
++            slot = int(span/2)
++            self.assertGreaterEqual(slot,44)
++            self.assertLessEqual(12+slot+(span-slot),panel-12)
++        for height in range(568, 1101):
++            for safe_bottom in (0, 20, 34):
++                y = max((height-220)//2 + 220 + 14,height-safe_bottom-112)
++                self.assertLessEqual(y+54+44,height-safe_bottom)
++
++    def test_preview_localizations_have_unique_keys_and_format(self):
++        for lang in ('en','uk','ru','sqmrak'):
++            s = (ROOT/'resources/localization'/f'{lang}.lproj'/'Localizable.strings').read_text(encoding='utf-8')
++            for key in ('title','badge','balance','wallet'):
++                matches = re.findall(r'^"gram\.preview\.'+key+r'" = "([^"]+)";$', s, re.M)
++                self.assertEqual(len(matches),1,(lang,key))
++                self.assertEqual(matches[0].count('%@'), int(key == 'balance'), (lang,key))
+diff --git a/tests/python/test_gram_wallet_source.py b/tests/python/test_gram_wallet_source.py
+index 9cda2c1..a2ac3f0 100644
+--- a/tests/python/test_gram_wallet_source.py
++++ b/tests/python/test_gram_wallet_source.py
+@@ -106,13 +106,26 @@ class RealWalletLifecycle(unittest.TestCase):
+                                   check=True, capture_output=True, text=True).stdout
+         except (OSError, subprocess.CalledProcessError):
+             self.skipTest("published baseline commit not present in this checkout")
+-        # No changes to balance/owner/address parse, rates, QR encoding, copy, provider, or history.
++        # V16 changes presentation and adds three early sample-mode guards.
++        # Preserve the actual address parse, balance/rate/owner data and the entire
++        # QR construction, plus exactly the real copy/provider/history bodies.
++        show = "- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {"
+         for start, end in [
+-            ("- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {", "- (void)layoutReceive"),
+-            ("- (void)copyAddress {", "- (void)layoutSubviews"),
++            (show, "_panel.backgroundColor"),
++            ("int64_t visible = exteria_gram_display_balance(wallet.balance);", "_unit = detail_label"),
++            ("if (!wallet.balance) _usd.text = LarpUSD(0);", "_holder = [[[ExteriaEmojiLabel"),
++            ("_holder.text = owner;", "_chip = detail_button"),
++            ('NSString *url = [@"ton://transfer/" stringByAppendingString:_account];', "- (void)layoutReceive"),
+             ("- (void)updateBalance {", "- (CGFloat)layoutMusic:"),
+         ]:
+             self.assertEqual(between(base, start, end), between(self.profile, start, end))
++        display = between(self.profile, show, "- (void)layoutReceive")
++        self.assertEqual(display.count("_account ="), 1)
++        self.assertIn("_address.accessibilityLabel = _account;", display)
++        actions = between(self.profile, "- (void)copyAddress {", "- (void)layoutSubviews")
++        guard = "    if (_sample) return;\n"
++        self.assertEqual(actions.count(guard), 3)
++        self.assertEqual(between(base, "- (void)copyAddress {", "- (void)layoutSubviews"), actions.replace(guard, ""))
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/tests/python/test_v16_media_source.py b/tests/python/test_v16_media_source.py
+new file mode 100644
+index 0000000..0cbf0f7
+--- /dev/null
++++ b/tests/python/test_v16_media_source.py
+@@ -0,0 +1,54 @@
++'''Host checks for V16 preview and artwork lifecycle; not a UIKit performance test.'''
++from pathlib import Path
++import unittest
++ROOT=Path(__file__).resolve().parents[2]
++def src(path):
++    return (ROOT/'app/features'/path).read_text(encoding='utf-8')
++GRID=src('gifts/exteria_gift_grid_view.m')
++CAT=src('gifts/exteria_gift_catalog_controller.m')
++CARD=src('chats/exteria_gift_card.m')
++DETAIL=src('gifts/exteria_gift_detail_controller.m')
++VISUAL=src('settings/exteria_visual_gram.m')
++class PreviewMedia(unittest.TestCase):
++    def test_premium_is_labeled(self):
++        self.assertIn('Only on this device. No subscription was sent.', VISUAL)
++        for text in (CARD,DETAIL,CAT):
++            self.assertIn('LarpPremiumPreviewNotice()',text)
++        self.assertIn('if (!gift.local) return 0;', VISUAL)
++    def test_premium_media_is_bounded_and_awaited(self):
++        self.assertIn('data.length > 512 * 1024',CAT)
++        self.assertIn('generation != _premiumPreviewGeneration',CAT)
++        self.assertIn('2 * NSEC_PER_SEC',CAT)
++        self.assertIn('VGData(animation, VGMaxModelBytes)',VISUAL)
++        self.assertIn('packed ?: art',VISUAL)
++    def test_poster_survives_until_ready(self):
++        frag=GRID[GRID.index('- (void)installPosterData:(NSData *)data key:(NSString *)key cacheKey:(NSArray *)cacheKey token:(NSUInteger)token {'):]
++        self.assertLess(frag.index('if (!frame) return;'),frag.index('tile->_picture.hidden = YES;'))
++        self.assertIn('token != tile->_token',frag)
++        self.assertIn('if (!_posterReady || _playedPoster',GRID)
++        self.assertIn('ExteriaReduceMotionEnabled()',GRID)
++    def test_memory_bounded_cache(self):
++        self.assertIn('frames.totalCostLimit = 12 * 1024 * 1024',GRID)
++        self.assertIn('frames.countLimit = 64',GRID)
++        self.assertIn('@[fileKey, @((NSUInteger)ceil(pixels))]',GRID)
++    def test_stable_page_prefix(self):
++        self.assertIn('stablePrefix = rows[i] == _visibleGifts[i]',CAT)
++        self.assertIn('extendTiles:tiles previousCount:previous',CAT)
++        block=GRID.split('- (void)extendTiles:(NSArray *)tiles previousCount:(NSUInteger)count {',1)[1].split('- (void)setTiles:',1)[0]
++        self.assertIn('insertRowsAtIndexPaths:added',block)
++        self.assertIn('count % columns',block)
++        self.assertNotIn('reloadData',block)
++        self.assertNotIn('reloadRowsAtIndexPaths',block)
++    def test_page_arithmetic(self):
++        for columns in range(1,7):
++            for count in range(1,51):
++                for extra in range(1,51):
++                    old=(count+columns-1)//columns
++                    new=(count+extra+columns-1)//columns
++                    tail=set(range(count,min(old*columns,count+extra)))
++                    added=set(range(old*columns,count+extra))
++                    self.assertEqual(tail|added,set(range(count,count+extra)))
++                    self.assertFalse(tail&added)
++                    self.assertGreaterEqual(new,old)
++if __name__=='__main__':
++    unittest.main()

@@ -1,0 +1,1413 @@
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index aa9e855..06f452d 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -65,7 +65,7 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+     CGFloat y = 10;
+     NSInteger months = LarpPremiumPreviewMonths(gift);
+     BOOL premium = months > 0;
+-    CGFloat side = premium ? MAX(0, MIN(inner, 156)) : STICKER_SIDE;
++    CGFloat side = premium ? MAX(0, MIN(inner, floor(width * 0.61))) : STICKER_SIDE;
+     if (premium) {
+         title = LarpPremiumPreviewTitle(months);
+         subtitle = LarpPremiumPreviewNotice();
+@@ -237,6 +237,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     BOOL _active;
+     BOOL _played;
+     BOOL _animationReady;
++    CAEmitterLayer *_previewBurst;
+ }
+ @end
+ 
+@@ -274,8 +275,65 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     return !ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT);
+ }
+ 
++- (void)stopPreviewBurst {
++    [_previewBurst removeFromSuperlayer];
++    [_previewBurst release];
++    _previewBurst = nil;
++}
++
++- (void)showPreviewBurst {
++    if (!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed] || _previewBurst) return;
++    if (@available(iOS 9.0, *)) if ([NSProcessInfo processInfo].lowPowerModeEnabled) return;
++    CGSize pixel = CGSizeMake(5,5);
++    UIGraphicsBeginImageContextWithOptions(pixel,NO,0);
++    [[UIColor whiteColor] setFill];
++    [[UIBezierPath bezierPathWithRoundedRect:(CGRect){CGPointZero,pixel} cornerRadius:1] fill];
++    UIImage *particle = UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    if (!particle) return;
++    NSMutableArray *cells = [NSMutableArray array];
++    NSArray *colors = @[[UIColor colorWithRed:1 green:.73 blue:.24 alpha:1],
++        [UIColor colorWithRed:.37 green:.8 blue:1 alpha:1],
++        [UIColor colorWithRed:.99 green:.39 blue:.62 alpha:1],
++        [UIColor colorWithRed:.69 green:.91 blue:.39 alpha:1],
++        [UIColor colorWithRed:.67 green:.55 blue:1 alpha:1]];
++    for (UIColor *color in colors) {
++        CAEmitterCell *cell = [CAEmitterCell emitterCell];
++        cell.contents = (id)particle.CGImage;
++        cell.color = color.CGColor;
++        cell.birthRate = 26;
++        cell.lifetime = 0.85;
++        cell.lifetimeRange = 0.12;
++        cell.velocity = 85;
++        cell.velocityRange = 36;
++        cell.yAcceleration = 74;
++        cell.emissionRange = 2 * M_PI;
++        cell.spinRange = 5;
++        cell.scale = 0.80;
++        cell.scaleRange = 0.32;
++        cell.alphaSpeed = -0.45;
++        [cells addObject:cell];
++    }
++    _previewBurst = [[CAEmitterLayer alloc] init];
++    _previewBurst.frame = CGRectInset(_layout.stickerFrame,-8,-9);
++    _previewBurst.masksToBounds = YES;
++    _previewBurst.emitterShape = kCAEmitterLayerPoint;
++    _previewBurst.emitterPosition = CGPointMake(CGRectGetMidX(_previewBurst.bounds),CGRectGetMidY(_previewBurst.bounds));
++    _previewBurst.emitterCells = cells;
++    _previewBurst.birthRate = 1;
++    [self.layer insertSublayer:_previewBurst below:_text.layer];
++    CAEmitterLayer *burst = _previewBurst;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.22*NSEC_PER_SEC)),dispatch_get_main_queue(),^{ burst.birthRate = 0; });
++    ExteriaWeakReference *weak = [ExteriaWeakReference referenceTo:self];
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.25*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
++        ExteriaGiftCardView *owner = weak.target;
++        if (owner && owner->_previewBurst == burst) [owner stopPreviewBurst];
++    });
++}
++
+ - (void)discard {
+     ++_token;
++    [self stopPreviewBurst];
+     [_lottie removeFromSuperview];
+     [_lottie setPlaying:NO];
+     [_lottie release];
+@@ -389,11 +447,15 @@ static UIImage *ExteriaGiftParticleImage(void) {
+         (LarpPremiumPreviewMonths(_layout.gift) && !_animationReady)) return;
+     _played = YES;
+     [_lottie playOnce];
++    [self showPreviewBurst];
+ }
+ 
+ - (void)setActive:(BOOL)active {
+     if (active && !_active && _layout.gift.local && !LarpPremiumPreviewMonths(_layout.gift)) _played = NO;
+-    if (!active && LarpPremiumPreviewMonths(_layout.gift)) [_lottie setPlaying:NO];
++    if (!active && LarpPremiumPreviewMonths(_layout.gift)) {
++        [_lottie setPlaying:NO];
++        [self stopPreviewBurst];
++    }
+     _active = active;
+     [_text setSparkling:active && [self animationAllowed]];
+     [self playIfDue];
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.h b/app/features/gifts/exteria_gift_backdrop_view.h
+index b98d622..b654bf6 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.h
++++ b/app/features/gifts/exteria_gift_backdrop_view.h
+@@ -37,6 +37,7 @@ typedef enum {
+ @property (nonatomic, assign) uint32_t edgeColor;
+ /* the line on the ribbon, nil for no ribbon */
+ @property (nonatomic, copy) NSString *text;
++@property (nonatomic, assign) BOOL raised;
+ 
+ @end
+ 
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index fd1ab8d..b6c87fb 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -257,6 +257,7 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+ @interface ExteriaGiftRibbonView () {
+     uint32_t _edgeColor;
+     NSString *_text;
++    BOOL _raised;
+ }
+ @end
+ 
+@@ -264,6 +265,7 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+ 
+ @synthesize edgeColor = _edgeColor;
+ @synthesize text = _text;
++@synthesize raised = _raised;
+ 
+ - (id)initWithFrame:(CGRect)frame {
+     self = [super initWithFrame:frame];
+@@ -281,6 +283,7 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+ }
+ 
+ - (void)setEdgeColor:(uint32_t)color { _edgeColor = color; [self setNeedsDisplay]; }
++- (void)setRaised:(BOOL)raised { if (_raised != raised) { _raised = raised; [self setNeedsDisplay]; } }
+ 
+ - (void)setText:(NSString *)text {
+     if (text == _text || [text isEqualToString:_text]) return;
+@@ -295,18 +298,53 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+     if (!_text.length) return;
+     CGSize size = self.bounds.size;
+     CGContextRef context = UIGraphicsGetCurrentContext();
+-    CGFloat w = size.width, reach = MIN(68, w * 0.49), thick = MIN(23, reach * 0.34);
++    CGFloat w = size.width, reach = MIN(_raised ? 76 : 68, w * (_raised ? 0.54 : 0.49)), thick = MIN(_raised ? 25 : 23, reach * 0.34);
+     CGFloat c0 = w - reach, c1 = c0 + thick;
+     CGFloat shade[4];
+     ExteriaBlend(_edgeColor, 0x000000, 0.28, shade);
+     CGContextSaveGState(context);
++    UIBezierPath *band = [UIBezierPath bezierPath];
++    [band moveToPoint:CGPointMake(c0,0)];
++    [band addLineToPoint:CGPointMake(c1,0)];
++    [band addLineToPoint:CGPointMake(w,w-c1)];
++    [band addLineToPoint:CGPointMake(w,w-c0)];
++    [band closePath];
+     CGContextSetRGBFillColor(context, shade[0], shade[1], shade[2], 0.92);
+-    CGContextMoveToPoint(context, c0, 0);
+-    CGContextAddLineToPoint(context, c1, 0);
+-    CGContextAddLineToPoint(context, w, w - c1);
+-    CGContextAddLineToPoint(context, w, w - c0);
+-    CGContextClosePath(context);
+-    CGContextFillPath(context);
++    if (_raised) {
++        CGContextSaveGState(context);
++        CGContextSetShadowWithColor(context,CGSizeMake(-1,2),3,[UIColor colorWithWhite:0 alpha:0.42].CGColor);
++        CGContextAddPath(context,band.CGPath);
++        CGContextFillPath(context);
++        CGContextRestoreGState(context);
++        CGContextSaveGState(context);
++        CGContextAddPath(context,band.CGPath);
++        CGContextClip(context);
++        CGFloat colors[12];
++        ExteriaBlend(_edgeColor,0xffffff,0.21,colors);
++        ExteriaBlend(_edgeColor,0x000000,0.10,colors+4);
++        ExteriaBlend(_edgeColor,0x000000,0.38,colors+8);
++        CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
++        const CGFloat stops[3] = {0,0.43,1};
++        CGGradientRef gradient = CGGradientCreateWithColorComponents(rgb,colors,stops,3);
++        if (gradient) {
++            CGContextDrawLinearGradient(context,gradient,CGPointMake(c0,0),CGPointMake(c0+thick/2,-thick/2),kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
++            CGGradientRelease(gradient);
++        }
++        CGColorSpaceRelease(rgb);
++        CGContextSetStrokeColorWithColor(context,[UIColor colorWithWhite:1 alpha:0.35].CGColor);
++        CGContextSetLineWidth(context,1);
++        CGContextMoveToPoint(context,c0+0.8,0);
++        CGContextAddLineToPoint(context,w,w-c0-0.8);
++        CGContextStrokePath(context);
++        CGContextSetStrokeColorWithColor(context,[UIColor colorWithWhite:0 alpha:0.36].CGColor);
++        CGContextMoveToPoint(context,c1-0.8,0);
++        CGContextAddLineToPoint(context,w,w-c1+0.8);
++        CGContextStrokePath(context);
++        CGContextRestoreGState(context);
++    } else {
++        CGContextAddPath(context,band.CGPath);
++        CGContextFillPath(context);
++    }
+     CGFloat mid = (c0 + c1) / 2;
+     CGContextTranslateCTM(context, (mid + w) / 2, (w - mid) / 2);
+     CGContextRotateCTM(context, (CGFloat)(M_PI / 4));
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 10dce19..09e1789 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -256,6 +256,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     _amount.frame = CGRectInset(_amount.superview.bounds,6,0);
+     if (_chips) {
+         _chips.frame = CGRectMake(body.origin.x,body.origin.y,w,48);
++        [self layoutMarketChips];
+         body.origin.y += 48;
+         body.size.height = MAX(0,body.size.height-48);
+     }
+@@ -607,10 +608,14 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+         if (!matches) continue;
+         [rows addObject:gift];
+         ExteriaGiftTileInfo *tile = ExteriaTileForCatalogGift(gift);
+-        if (gift.gramPrice > 0 && (!gift.stars || _currencies == 2 || (_currencies == 3 && ExteriaFakeGiftsEnabled(self.session)))) {
+-            tile.starsAmount = 0;
++        tile.marketListing = !gift.local && gift.unique;
++        tile.gramListing = tile.marketListing && gift.gramPrice > 0;
++        if (tile.marketListing) {
++            // The Stars value is shown only when supplied by the server as a real price.
++            // A GRAM-only quote keeps its own denomination, even with a Stars UI filter.
++            tile.starsAmount = gift.stars > 0 ? gift.stars : 0;
++            tile.gramAmount = !tile.starsAmount && tile.gramListing ? gift.gramPrice : 0;
+             tile.title = nil;
+-            tile.gramAmount = gift.gramPrice;
+         }
+         [tiles addObject:tile];
+     }
+@@ -752,6 +757,36 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     _values.contentSize = CGSizeMake(_values.bounds.size.width,y+6);
+ }
+ 
++- (void)layoutMarketChips {
++    CGFloat x = 8;
++    for (NSInteger index = 0; index < 5; index++) {
++        UIButton *chip = (UIButton *)[_chips viewWithTag:51+index];
++        if (!chip) break;
++        CGFloat width = ceil([chip sizeThatFits:CGSizeMake(180,36)].width) + 18;
++        chip.frame = CGRectMake(x,5,width,36);
++        for (CALayer *layer in chip.layer.sublayers)
++            if ([layer.name isEqualToString:@"LarpMarketChipFill"]) layer.frame = chip.bounds;
++        x += width + 6;
++    }
++    _chips.contentSize = CGSizeMake(x + 2,46);
++}
++
++static void LarpStyleMarketChip(UIButton *chip) {
++    BOOL dark = ExteriaThemeIsDark();
++    chip.layer.cornerRadius = 18;
++    chip.layer.masksToBounds = YES;
++    chip.layer.borderWidth = 1.0 / ExteriaScreenScale();
++    chip.layer.borderColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.18 : 0.12].CGColor;
++    CAGradientLayer *fill = [CAGradientLayer layer];
++    fill.name = @"LarpMarketChipFill";
++    fill.colors = @[(id)[UIColor colorWithWhite:dark ? 0.22 : 0.99 alpha:1].CGColor,
++                    (id)[UIColor colorWithWhite:dark ? 0.12 : 0.92 alpha:1].CGColor];
++    fill.startPoint = CGPointMake(0.5,0);
++    fill.endPoint = CGPointMake(0.5,1);
++    fill.frame = chip.bounds;
++    [chip.layer insertSublayer:fill atIndex:0];
++}
++
+ - (void)installPriceMenu:(UIButton *)chip {
+     if (@available(iOS 14.0,*)) {
+         NSArray *names = @[ExteriaLarpText(@"Sort By Price",@"За ціною"),ExteriaLarpText(@"Sort By Date",@"За датою"),ExteriaLarpText(@"Sort By Number",@"За номером"),ExteriaLarpText(@"For Stars",@"За зірки"),ExteriaLarpText(@"For Grams",@"За грами")];
+@@ -849,7 +884,7 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+             NSString *title = i ? labels[i] : @[ExteriaLarpText(@"Price",@"Ціна"),ExteriaLarpText(@"Date",@"Дата"),ExteriaLarpText(@"Number",@"Номер")][_sortMode];
+             [chip setTitle:title forState:UIControlStateNormal];
+             if (i<4) {
+-                NSString *glyph = i ? @"chevron.up.chevron.down" : @[@"dollarsign.circle",@"calendar",@"number"][_sortMode];
++                NSString *glyph = i ? @"chevron.up.chevron.down" : @[@"arrow.up.arrow.down",@"calendar",@"number"][_sortMode];
+                 UIImage *icon = [UIImage systemImageNamed:glyph withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:i ? 10 : 13 weight:UIImageSymbolWeightMedium]];
+                 chip.tintColor = ExteriaColorTitle();
+                 chip.semanticContentAttribute = i ? UISemanticContentAttributeForceRightToLeft : UISemanticContentAttributeForceLeftToRight;
+@@ -857,16 +892,16 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+                 [chip setTitle:i ? [title stringByAppendingString:@" "] : [@" " stringByAppendingString:title] forState:UIControlStateNormal];
+             }
+             [chip setTitleColor:ExteriaColorTitle() forState:UIControlStateNormal];
+-            chip.titleLabel.font = ExteriaFontRegular(13);
+-            CGFloat width = ceil([chip sizeThatFits:CGSizeMake(160,36)].width)+19;
+-            chip.frame = CGRectMake(x,3,width,36);
+-            ExteriaAppleChromeSurface(chip,18);
++            chip.titleLabel.font = ExteriaFontSemibold(14);
++            CGFloat width = ceil([chip sizeThatFits:CGSizeMake(180,36)].width)+18;
++            chip.frame = CGRectMake(x,5,width,36);
++            LarpStyleMarketChip(chip);
+             if (!i) [self installPriceMenu:chip];
+             else [chip addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
+             [_chips addSubview:chip];
+             x += width+6;
+         }
+-        _chips.contentSize = CGSizeMake(x+6,44);
++        [self layoutMarketChips];
+         [self.view addSubview:_chips];
+         if (_overlay) [self.view bringSubviewToFront:_overlay];
+         [self.view setNeedsLayout];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index d85d139..2052941 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -357,6 +357,7 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     _subtitle.text = [self subtitleText];
+     [_scroll addSubview:_subtitle];
+     _facts = [[ExteriaGiftFactsView alloc] init];
++    _facts.listingStyle = self.larpListing && !gift.local;
+     if (self.showsCloseButton && ExteriaThemeIsApple()) _facts.backgroundColor=ExteriaColorModalCard();
+     _facts.avatars = self.avatars;
+     [self fillFacts];
+@@ -376,9 +377,19 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     _spinner.hidesWhenStopped = YES;
+     [_scroll addSubview:_spinner];
+     if (_mine) [self buildButtons];
+-    if (self.larpListing && gift.gramPrice > 0 && ExteriaFakeGiftsEnabled(self.session)) {
+-        NSString *price = [NSString stringWithFormat:ExteriaLarpText(@"Add for %@ GRAM", @"Додати за %@ GRAM"), [NSDecimalNumber decimalNumberWithMantissa:gift.gramPrice exponent:-9 isNegative:NO].stringValue];
+-        [self buttonTitled:price symbol:ExteriaSymbolGift action:@selector(larpCollect) destructive:NO];
++    if (self.larpListing && !gift.local) {
++        UIButton *button = [self buttonTitled:ExteriaLarpText(@"Done", @"Готово") symbol:ExteriaSymbolCheck action:@selector(goBack) destructive:NO];
++        UIColor *blue = ExteriaColorAccent();
++        button.backgroundColor = blue;
++        [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
++        [button setImage:nil forState:UIControlStateNormal];
++        _customCredit = [[UILabel alloc] init];
++        _customCredit.font = ExteriaFontRegular(13);
++        _customCredit.textColor = ExteriaColorSecondary();
++        _customCredit.textAlignment = NSTextAlignmentCenter;
++        _customCredit.numberOfLines = 0;
++        _customCredit.text = ExteriaLarpText(@"Real listing • listed prices only. Purchase in Telegram.", @"Справжнє оголошення • показано ціни. Придбання в Telegram.");
++        [_scroll addSubview:_customCredit];
+     }
+     if (_mine && !gift.unique && _saved.convertStars > 0) {
+         ExteriaWeakReference *weak = _detailWeak;
+@@ -422,16 +433,19 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+         if (gift.model.length) [_facts addRow:NSLocalizedString(@"gifts.row.model", nil) text:gift.model pill:ExteriaDetailRarity(gift.modelPermille)];
+         if (gift.pattern.length) [_facts addRow:NSLocalizedString(@"gifts.row.pattern", nil) text:gift.pattern pill:ExteriaDetailRarity(gift.patternPermille)];
+         if (gift.backdrop.length) [_facts addRow:NSLocalizedString(@"gifts.row.backdrop", nil) text:gift.backdrop pill:ExteriaDetailRarity(gift.backdropPermille)];
+-        if (self.larpListing) {
+-            NSMutableArray *costs = [NSMutableArray array];
+-            if (gift.stars > 0) [costs addObject:ExteriaStarsText(gift.stars)];
+-            if (gift.gramPrice > 0) [costs addObject:[[NSDecimalNumber decimalNumberWithMantissa:gift.gramPrice exponent:-9 isNegative:NO].stringValue stringByAppendingString:@" GRAM"]];
+-            [_facts addRow:ExteriaLarpText(@"Price", @"Ціна") text:[costs componentsJoinedByString:@" / "] pill:nil];
+-        }
+-        if (gift.total) {
++        if (gift.total > 0 && gift.remains >= 0 && gift.remains <= gift.total) {
+             NSString *issued = [NSString stringWithFormat:@"%@/%@", ExteriaDetailCount(gift.remains), ExteriaDetailCount(gift.total)];
+             [_facts addRow:NSLocalizedString(@"gifts.row.quantity", nil) text:[NSString stringWithFormat:NSLocalizedString(@"gifts.row.issued", nil), issued] pill:nil];
+         }
++        if (self.larpListing) {
++            if (gift.gramPrice > 0) {
++                NSString *amount = [[NSDecimalNumber decimalNumberWithMantissa:gift.gramPrice exponent:-9 isNegative:NO].stringValue stringByAppendingString:@" GRAM"];
++                [_facts addRow:ExteriaLarpText(@"Price", @"Ціна") text:amount pill:nil];
++                if (gift.stars > 0) [_facts addRow:ExteriaLarpText(@"Stars price", @"Ціна в зірках") stars:gift.stars];
++            } else if (gift.stars > 0) {
++                [_facts addRow:ExteriaLarpText(@"Price", @"Ціна") stars:gift.stars];
++            }
++        }
+         return;
+     }
+     if (gift.local && gift.unique) {
+@@ -596,23 +610,6 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     return button;
+ }
+ 
+-- (void)larpCollect {
+-    if (_working || !self.larpListing || _saved.gift.gramPrice <= 0 || !ExteriaFakeGiftsEnabled(self.session)) return;
+-    [self setWorking:YES];
+-    ExteriaStarGift *gift = _saved.gift;
+-    ExteriaLoadGiftArtwork(self.media, gift, ^(NSData *art, NSData *poster, NSData *symbol) {
+-        dispatch_async(dispatch_get_main_queue(), ^{
+-            [self setWorking:NO];
+-            if (!art || !ExteriaFakeBuyCollectible(self.session, gift, art, poster, symbol)) {
+-                ExteriaGiftAlert(nil, ExteriaLarpText(@"Check your balance and connection.", @"Перевірте баланс і з’єднання."));
+-                return;
+-            }
+-            if (_changedHandler) _changedHandler();
+-            [self goBack];
+-        });
+-    });
+-}
+-
+ - (void)buildButtons {
+     ExteriaStarGift *gift = _saved.gift;
+     if (_saved.canUpgrade && !gift.unique) {
+@@ -657,10 +654,10 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ - (void)layoutBody:(CGRect)body {
+     _scroll.frame = body;
+     CGFloat width = body.size.width;
+-    CGFloat inner = MIN(width - 32, 460);
++    CGFloat inner = MAX(0,MIN(width - (self.larpListing ? 24 : 32),460));
+     CGFloat x = (width - inner) / 2;
+     CGFloat side = [self stickerSide];
+-    CGFloat stickerTop = self.showsCloseButton ? 42 : 22;
++    CGFloat stickerTop = self.showsCloseButton ? (self.larpListing ? 36 : 42) : 22;
+     CGFloat y = stickerTop;
+     CGRect sticker = CGRectMake((width - side) / 2, y, side, side);
+     _picture.frame = sticker;
+diff --git a/app/features/gifts/exteria_gift_facts_view.h b/app/features/gifts/exteria_gift_facts_view.h
+index 6cdedce..61bbf16 100644
+--- a/app/features/gifts/exteria_gift_facts_view.h
++++ b/app/features/gifts/exteria_gift_facts_view.h
+@@ -8,6 +8,8 @@
+ 
+ /* where the people's pictures come from */
+ @property (nonatomic, retain) ExteriaAvatarCache *avatars;
++/* Dense, left-label-shaded table for genuine market facts only. */
++@property (nonatomic, assign) BOOL listingStyle;
+ 
+ /* a plain value, with an optional pill after it such as the rarity "3%" */
+ - (void)addRow:(NSString *)title text:(NSString *)text pill:(NSString *)pill;
+diff --git a/app/features/gifts/exteria_gift_facts_view.m b/app/features/gifts/exteria_gift_facts_view.m
+index b8d74a1..156eea7 100644
+--- a/app/features/gifts/exteria_gift_facts_view.m
++++ b/app/features/gifts/exteria_gift_facts_view.m
+@@ -48,12 +48,14 @@
+ @interface ExteriaGiftFactsView () {
+     NSMutableArray *_rows;
+     ExteriaAvatarCache *_avatars;
++    BOOL _listingStyle;
+ }
+ @end
+ 
+ @implementation ExteriaGiftFactsView
+ 
+ @synthesize avatars = _avatars;
++@synthesize listingStyle = _listingStyle;
+ 
+ - (id)initWithFrame:(CGRect)frame {
+     self = [super initWithFrame:frame];
+@@ -98,6 +100,10 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+     if (title) {
+         row->title = ExteriaThemeIsApple() ? ExteriaFactsLabel(ExteriaFontRegular(15), ExteriaColorSecondary(), title)
+                                            : ExteriaFactsLabel(ExteriaFontSemibold(15), ExteriaColorTitle(), title);
++        if (_listingStyle) {
++            row->title.numberOfLines = 2;
++            row->title.font = ExteriaFontRegular(13);
++        }
+         [self addSubview:row->title];
+     }
+     [_rows addObject:row];
+@@ -107,6 +113,7 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+ - (void)addRow:(NSString *)title text:(NSString *)text pill:(NSString *)pill {
+     ExteriaGiftFactsRow *row = [self rowTitled:title];
+     row->value = ExteriaFactsValue(ExteriaColorTitle(), text);
++    if (_listingStyle) row->value.numberOfLines = 2;
+     [self addSubview:row->value];
+     if (pill.length) {
+         row->pill = ExteriaFactsLabel(ExteriaFontRegular(12), ExteriaColorAccent(), pill);
+@@ -174,6 +181,7 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+ }
+ 
+ - (CGFloat)splitForWidth:(CGFloat)width {
++    if (_listingStyle) return floor(width * 0.30);
+     CGFloat split = floor(width * TITLE_SHARE);
+     CGFloat longest = 0;
+     for (ExteriaGiftFactsRow *row in _rows) {
+@@ -226,14 +234,17 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+                 x += AVATAR + 8;
+             }
+             if (row->stars) {
+-                row->stars.frame = CGRectMake(x, y + (height - row->stars.image.size.height) / 2, row->stars.image.size.width, row->stars.image.size.height);
++                CGFloat starWidth = _listingStyle ? MIN(row->stars.image.size.width, MAX(0,width-x-PAD)) : row->stars.image.size.width;
++                row->stars.frame = CGRectMake(x, y + (height - row->stars.image.size.height) / 2, starWidth, row->stars.image.size.height);
++                if (_listingStyle) row->stars.contentMode = UIViewContentModeScaleAspectFit;
+             }
+             if (row->value) {
+                 CGSize text = [row->value sizeThatFits:CGSizeMake(width - x - PAD, height)];
+-                CGFloat room = width - x - PAD - (row->pill ? 60 : 0);
+-                row->value.frame = CGRectMake(x, y, MIN(ceil(text.width), room), height);
++                CGSize badge = row->pill ? [row->pill sizeThatFits:CGSizeMake(80, PILL_HEIGHT)] : CGSizeZero;
++                CGFloat reserved = row->pill ? (_listingStyle ? ceil(badge.width)+22 : 60) : 0;
++                CGFloat room = MAX(0,width - x - PAD - reserved);
++                row->value.frame = CGRectMake(x, y, _listingStyle && !row->pill ? room : MIN(ceil(text.width), room), height);
+                 if (row->pill) {
+-                    CGSize badge = [row->pill sizeThatFits:CGSizeMake(80, PILL_HEIGHT)];
+                     row->pill.frame = CGRectMake(CGRectGetMaxX(row->value.frame) + 8, y + (height - PILL_HEIGHT) / 2, ceil(badge.width) + 14, PILL_HEIGHT);
+                 }
+             }
+@@ -247,12 +258,17 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+     CGContextRef context = UIGraphicsGetCurrentContext();
+     CGFloat width = self.bounds.size.width, split = [self splitForWidth:self.bounds.size.width];
+     CGFloat line = 1.0 / ExteriaScreenScale();
+-    CGFloat inset = ExteriaThemeIsApple() ? PAD : 0;
++    CGFloat inset = ExteriaThemeIsApple() && !_listingStyle ? PAD : 0;
+     [ExteriaColorHairline() setFill];
+     CGFloat y = 0;
+     for (NSUInteger i = 0; i < _rows.count; ++i) {
+         ExteriaGiftFactsRow *row = [_rows objectAtIndex:i];
+         CGFloat height = row->full ? [self noteHeight:row width:width] : row->height;
++        if (_listingStyle && !row->full) {
++            [[UIColor colorWithWhite:ExteriaThemeIsDark() ? 1 : 0 alpha:0.045] setFill];
++            CGContextFillRect(context, CGRectMake(0,y,split,height));
++            [ExteriaColorHairline() setFill];
++        }
+         if (!inset && !row->full) CGContextFillRect(context, CGRectMake(split, y, line, height));
+         y += height;
+         if (i + 1 < _rows.count) CGContextFillRect(context, CGRectMake(inset, y - line, width - 2 * inset, line));
+diff --git a/app/features/gifts/exteria_gift_grid_view.h b/app/features/gifts/exteria_gift_grid_view.h
+index 4b2f9ee..b4d19c0 100644
+--- a/app/features/gifts/exteria_gift_grid_view.h
++++ b/app/features/gifts/exteria_gift_grid_view.h
+@@ -33,8 +33,12 @@
+     NSData *_packedArtwork;
+     NSString *_artworkKey;
+     BOOL _expressive;
++    BOOL _marketListing, _gramListing;
+ }
+ @property (nonatomic, assign) long long gramAmount;
++/* Only authenticated public resale listings can set the currency mark. */
++@property (nonatomic, assign) BOOL marketListing;
++@property (nonatomic, assign) BOOL gramListing;
+ @property (nonatomic, retain) ExteriaMedia *sticker;
+ /* a picture of the bundle that is the whole picture of the tile, for a gift the app makes itself */
+ @property (nonatomic, retain) UIImage *localImage;
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index ef32600..315337e 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -34,6 +34,7 @@
+ @synthesize pictureFile = _pictureFile;
+ @synthesize title = _title;
+ @synthesize starsAmount = _starsAmount;
++@synthesize marketListing = _marketListing, gramListing = _gramListing;
+ @synthesize caption = _caption;
+ @synthesize badge = _badge;
+ @synthesize hasBackdrop = _hasBackdrop;
+@@ -98,6 +99,8 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     UILabel *_badge;
+     ExteriaGiftBackdropView *_backdrop;
+     ExteriaGiftRibbonView *_ribbonView;
++    UIView *_gramBadge;
++    UIImageView *_gramIcon;
+     ExteriaAvatarView *_sender;
+     UIImageView *_spy;
+     UIView *_pinDisc;
+@@ -107,6 +110,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     BOOL _card;
+     BOOL _pinLeft;
+     BOOL _story;
++    BOOL _listing;
+     NSUInteger _token;
+     BOOL _onScreen;
+     BOOL _sparkling;
+@@ -137,6 +141,16 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     _ribbonView = [[ExteriaGiftRibbonView alloc] init];
+     _ribbonView.hidden = YES;
+     [self addSubview:_ribbonView];
++    _gramBadge = [[UIView alloc] init];
++    _gramBadge.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
++    _gramBadge.layer.borderWidth = 0.5;
++    _gramBadge.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
++    _gramBadge.hidden = YES;
++    _gramIcon = [[UIImageView alloc] initWithImage:[LarpGramDiamond(16) imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
++    _gramIcon.tintColor = [UIColor whiteColor];
++    _gramIcon.contentMode = UIViewContentModeScaleAspectFit;
++    [_gramBadge addSubview:_gramIcon];
++    [self addSubview:_gramBadge];
+     _title = [[UILabel alloc] init];
+     _title.backgroundColor = [UIColor clearColor];
+     _title.textAlignment = ExteriaTextAlignmentCenter;
+@@ -188,6 +202,8 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     [_badge release];
+     [_backdrop release];
+     [_ribbonView release];
++    [_gramBadge release];
++    [_gramIcon release];
+     [_sender release];
+     [_spy release];
+     [_pinDisc release];
+@@ -217,6 +233,10 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     CGSize size = self.bounds.size;
+     _backdrop.frame = self.bounds;
+     _ribbonView.frame = self.bounds;
++    CGFloat badge = MIN(22, floor(size.width * 0.19));
++    _gramBadge.frame = CGRectMake(5,5,badge,badge);
++    _gramBadge.layer.cornerRadius = badge / 2;
++    _gramIcon.frame = CGRectInset(_gramBadge.bounds,4,4);
+     CGRect picture = [self pictureFrame];
+     _picture.frame = picture;
+     _poster.frame = picture;
+@@ -225,8 +245,9 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     _title.frame = CGRectMake(6, size.height - 24, size.width - 12, 18);
+     _price.frame = _title.frame;
+     if (ExteriaThemeIsApple() && _price.image && !_story) {
+-        CGFloat width = MIN(size.width - 8, ceil(_price.image.size.width) + 16);
+-        _price.frame = CGRectMake(floor((size.width - width) / 2), size.height - 39, width, 28);
++        CGFloat width = MIN(size.width - 8, ceil(_price.image.size.width) + (_listing ? 20 : 16));
++        CGFloat priceHeight = _listing ? 27 : 28;
++        _price.frame = CGRectMake(floor((size.width - width) / 2), size.height - priceHeight - 10, width, priceHeight);
+     }
+     if (_story) {
+         CGFloat captionWidth = MIN(size.width - 10, ceil([_caption sizeThatFits:CGSizeMake(size.width - 10, 18)].width) + 6);
+@@ -257,6 +278,9 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     NSUInteger token = _token;
+     _card = info.card;
+     _story = info.story;
++    _listing = info.marketListing && info.unique && !_card && !_story;
++    _gramBadge.hidden = !(_listing && info.gramListing);
++    _ribbonView.raised = _listing;
+     self.layer.cornerRadius = ExteriaThemeIsApple() && !_story ? 15 : TILE_RADIUS;
+     _picture.contentMode = _story ? UIViewContentModeScaleAspectFill : UIViewContentModeScaleAspectFit;
+     BOOL plain = !info.hasBackdrop;
+@@ -323,12 +347,24 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+         _badge.textAlignment = NSTextAlignmentLeft;
+     } else _badge.textAlignment = NSTextAlignmentRight;
+     _badge.textColor = _story ? [UIColor whiteColor] : (plain ? ExteriaColorSecondary() : [UIColor whiteColor]);
++    if (_listing) _badge.text = nil; // the dedicated GRAM badge has no ambiguous star/text overlap
+     _caption.hidden = (!_story && info.badge.length > 0) || _card || !info.caption.length;
+     _title.hidden = _card;
+     _price.hidden = _card;
+     _badge.hidden = _card;
+     [self configureMarks:info avatars:avatars];
+     self.alpha = info.dimmed ? 0.5 : 1.0;
++    self.isAccessibilityElement = _listing;
++    if (_listing) {
++        NSString *price = info.starsAmount > 0 ? ExteriaStarsText(info.starsAmount) :
++            [NSString stringWithFormat:@"%@ GRAM",[NSDecimalNumber decimalNumberWithMantissa:MAX(0,info.gramAmount) exponent:-9 isNegative:NO].stringValue];
++        self.accessibilityLabel = [NSString stringWithFormat:@"%@, %@%@", info.ribbon ?: @"", price,
++            info.gramListing && info.starsAmount ? ExteriaLarpText(@", GRAM accepted", @", доступно за GRAM") : @""];
++        self.accessibilityTraits = UIAccessibilityTraitButton;
++    } else {
++        self.accessibilityLabel = nil;
++        self.accessibilityTraits = UIAccessibilityTraitNone;
++    }
+     _posterReady = NO;
+     _playedPoster = NO;
+     _picture.hidden = NO;
+diff --git a/app/features/profile/exteria_profile_details.h b/app/features/profile/exteria_profile_details.h
+index 09a2cd3..d4b2948 100644
+--- a/app/features/profile/exteria_profile_details.h
++++ b/app/features/profile/exteria_profile_details.h
+@@ -5,7 +5,7 @@
+ - (id)initWithSession:(ExteriaSession *)session own:(BOOL)own;
+ - (id)initWithSession:(ExteriaSession *)session own:(BOOL)own media:(ExteriaMediaCache *)media;
+ - (void)updateBalance;
+-/* keeps the balance chip of the own profile on the local LarpGram balance while Fake TG Gifts is on */
++/* refreshes the genuine profile balance after a LarpGram mode change */
+ - (void)refreshFakeGramDisplay;
+ - (void)configure:(ExteriaFullUser *)user balanceLoaded:(void (^)(void))loaded;
+ - (CGFloat)layoutMusic:(UIControl *)music x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width;
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 7f35e8f..6832a2d 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -19,6 +19,7 @@
+ #import "exteria_sheet.h"
+ #import "exteria_accounts.h"
+ #import "exteria_star_gift.h"
++#import "exteria_person.h"
+ #import "exteria_remote_file.h"
+ #include "exteria_qr.h"
+ #include "exteria_motion.h"
+@@ -102,6 +103,16 @@ static NSString *gram_number(int64_t value) {
+     return [number stringByReplacingOccurrencesOfString:@"." withString:separator ?: @"."];
+ }
+ 
++/* A card owner is a real Telegram person. Never substitute the configured
++   practice account name or a hard-coded handle. */
++static NSString *LarpWalletSelfLabel(ExteriaSession *session, ExteriaPerson *person) {
++    if (!session || ![person isKindOfClass:[ExteriaPerson class]]) return nil;
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (account <= 0 || person.userId != account) return nil;
++    if (person.name.length) return person.name;
++    return person.username.length ? [@"@" stringByAppendingString:person.username] : nil;
++}
++
+ static NSString *gram_amount(int64_t value) {
+     return [gram_number(value) stringByAppendingString:@" GRAM"];
+ }
+@@ -173,6 +184,7 @@ static NSString *day_text(const exteria_work_hours *hours, int day, int offset,
+     UILabel *_previewLabel;
+     UILabel *_glint;
+     UIButton *_chip;
++    CAGradientLayer *_chipGradient;
+     UIButton *_money;
+     UIButton *_decorate;
+     UILabel *_cardDecoration;
+@@ -654,8 +666,8 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     if (own) _session = [session retain];
+     _panel.backgroundColor = [UIColor clearColor];
+     _title.text = NSLocalizedString(own ? @"gram.public.own" : @"gram.public", nil);
+-    _title.font = ExteriaFontRegular(14);
+-    _title.textColor = [UIColor colorWithWhite:1 alpha:0.72];
++    _title.font = ExteriaFontSemibold(17);
++    _title.textColor = [UIColor colorWithWhite:1 alpha:.60];
+     _body.textColor = [UIColor whiteColor];
+     [_close setTitleColor:[UIColor colorWithWhite:1 alpha:.78] forState:UIControlStateNormal];
+     _close.titleLabel.font = ExteriaFontSemibold(13);
+@@ -664,15 +676,16 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _money = detail_button(_panel, self, @selector(openMoney));
+     [_money setTitle:NSLocalizedString(own ? @"gram.money" : @"gram.copy", nil) forState:UIControlStateNormal];
+     [_money setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+-    _money.backgroundColor = ExteriaColorOfRGB(0x178fe6);
++    _money.backgroundColor = ExteriaColorOfRGB(0x3c84ea);
++    _money.titleLabel.font = ExteriaFontSemibold(18);
+     _money.layer.cornerRadius = ExteriaThemeIsClassic() ? 9 : 26;
+     _card = [[[UIView alloc] init] autorelease];
+     _card.clipsToBounds = YES;
+     _card.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 20;
+     [_panel addSubview:_card];
+     _gradient = [CAGradientLayer layer];
+-    _gradient.colors = [NSArray arrayWithObjects:(id)ExteriaColorOfRGB(0x0477e8).CGColor, (id)ExteriaColorOfRGB(0x13a9ff).CGColor,
+-        (id)ExteriaColorOfRGB(0x0068cf).CGColor, (id)ExteriaColorOfRGB(0x1497fe).CGColor, nil];
++    _gradient.colors = [NSArray arrayWithObjects:(id)ExteriaColorOfRGB(0x0c72fa).CGColor, (id)ExteriaColorOfRGB(0x1397ff).CGColor,
++        (id)ExteriaColorOfRGB(0x0069e4).CGColor, (id)ExteriaColorOfRGB(0x0c82f5).CGColor, nil];
+     _gradient.startPoint = CGPointMake(0, 0.3);
+     _gradient.endPoint = CGPointMake(1, 0.7);
+     _card.layer.borderWidth = 1;
+@@ -683,12 +696,14 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _diamond.contentMode = UIViewContentModeScaleAspectFit;
+     _balance = detail_label(_card, ExteriaFontSemibold(23), [UIColor whiteColor]);
+     _balance.numberOfLines = 1;
++    _balance.textAlignment = ExteriaTextAlignmentLeft;
+     _balance.adjustsFontSizeToFitWidth = YES;
+     int64_t visible = exteria_gram_display_balance(wallet.balance);
+     _balance.text = gram_number(visible);
+     _unit = detail_label(_card, ExteriaFontSemibold(23), ExteriaColorOfRGB(0x6ddcff));
+     _unit.text = @"GRAM";
+     _unit.numberOfLines = 1;
++    _unit.textAlignment = ExteriaTextAlignmentLeft;
+     if (LarpWalletAllowsMotion()) {
+         _glint = detail_label(_card, _unit.font, [UIColor colorWithWhite:1 alpha:0.72]);
+         _glint.text = _unit.text;
+@@ -718,12 +733,13 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _previewLabel.hidden = YES;
+     if (!wallet.balance) _usd.text = LarpUSD(0);
+     else {
++        _usd.text = @"$ —";
+         ExteriaWeakReference *weak = _weak;
+         [session loadGramUsdRate:^(double rate, NSString *error) {
+             ExteriaDetailSheet *sheet = weak.target;
+-            if (!sheet) return;
++            if (!sheet || sheet->_closing) return;
+             double cents = round((double)wallet.balance / 1000000000.0 * rate * 100.0);
+-            if (error || !isfinite(cents)) {
++            if (error.length || !isfinite(rate) || rate <= 0 || !isfinite(cents)) {
+                 NSLog(@"exteria: USD equivalent unavailable: %@", error ?: @"invalid amount");
+                 return;
+             }
+@@ -734,13 +750,34 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _holder.font = ExteriaFontSemibold(13);
+     _holder.textColor = [UIColor whiteColor];
+     _holder.dropsUndrawable = YES;
+-    _holder.text = owner;
++    NSString *verifiedHolder = own ? LarpWalletSelfLabel(session, [session ownPerson]) : owner;
++    _holder.text = verifiedHolder;
+     _holder.numberOfLines = 1;
+     _holder.textAlignment = ExteriaTextAlignmentLeft;
+     [_card addSubview:_holder];
++    if (own && !verifiedHolder.length && session) {
++        ExteriaWeakReference *weak = _weak;
++        [session loadSelf:^(NSArray *items, NSString *error) {
++            ExteriaDetailSheet *sheet = weak.target;
++            if (!sheet || sheet->_closing || sheet->_session != session || error.length) return;
++            NSString *label = LarpWalletSelfLabel(session, items.count ? [items objectAtIndex:0] : nil);
++            if (label.length) sheet->_holder.text = label;
++        }];
++    }
+     _chip = detail_button(_card, self, @selector(toggleQR));
+     _chip.backgroundColor = [UIColor colorWithWhite:1 alpha:0.92];
+     _chip.layer.cornerRadius = 9;
++    _chip.layer.borderWidth = 1;
++    _chip.layer.borderColor = [UIColor colorWithWhite:1 alpha:.65].CGColor;
++    _chip.layer.shadowColor = ExteriaColorOfRGB(0x004179).CGColor;
++    _chip.layer.shadowOpacity = .34;
++    _chip.layer.shadowRadius = 3;
++    _chip.layer.shadowOffset = CGSizeMake(0,1);
++    _chipGradient = [CAGradientLayer layer];
++    _chipGradient.colors = @[(id)[UIColor colorWithWhite:1 alpha:.96].CGColor,
++        (id)ExteriaColorOfRGB(0xc5dcef).CGColor];
++    _chipGradient.cornerRadius = 9;
++    [_chip.layer insertSublayer:_chipGradient atIndex:0];
+     _chip.accessibilityLabel = NSLocalizedString(@"profile.qr", nil);
+     [_chip setImage:ExteriaSymbolImage(ExteriaSymbolQr, 22, ExteriaColorOfRGB(0x34506b)) forState:UIControlStateNormal];
+     _address = detail_label(_card, [UIFont fontWithName:@"Courier-Bold" size:10] ?: [UIFont boldSystemFontOfSize:10], ExteriaColorOfRGB(0x082f5a));
+@@ -936,15 +973,16 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _title.frame = CGRectMake(8, 8, width - 16, 40);
+     if (_card) {
+         CGFloat screen = self.bounds.size.height;
+-        inner = MAX(0,width - 12);
++        inner = MAX(0,width - 20);
+         CGFloat height = floor(inner * 0.595);
+         CGFloat top = 0;
+         if (@available(iOS 11.0,*)) top = self.safeAreaInsets.top;
+-        _title.frame = CGRectMake(28, MAX(8,top), MAX(0,width - 56), 58);
++        CGFloat titleTop = _overview ? MAX(8,top) : MAX(top+14,screen*.10);
++        _title.frame = CGRectMake(28, titleTop, MAX(0,width - 56), 58);
+         y = _overview ? CGRectGetMaxY(_title.frame)+6 : MAX(CGRectGetMaxY(_title.frame) + 10, floor((screen - height) / 2));
+         _card.layer.transform = CATransform3DIdentity;
+         _diamond.layer.transform = CATransform3DIdentity;
+-        CGRect cardFrame = CGRectMake(6, y, inner, height);
++        CGRect cardFrame = CGRectMake(10, y, inner, height);
+         if (!CGRectIsEmpty(_card.frame) && !CGRectEqualToRect(_card.frame, cardFrame)) {
+             // Geometry changed (rotation/resize); settle at the new model frame rather than replay stale keyframes.
+             _cardAnchored = NO;
+@@ -1003,6 +1041,11 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         _address.bounds = CGRectMake(0, 0, addressWidth, 28);
+         _address.center = CGPointMake(inner - 17, height / 2);
+         _chip.frame = CGRectMake(chipX, height / 2 - 22, chipWidth, 44);
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        _chipGradient.frame = _chip.bounds;
++        _chip.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_chip.bounds cornerRadius:9].CGPath;
++        [CATransaction commit];
+         y = CGRectGetMaxY(_card.frame) + 14;
+         _action.hidden = !_money.hidden;
+         if (!_money.hidden) y = MAX(y, screen - bottom - 112);
+@@ -1137,13 +1180,23 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _presented = YES;
+     self.frame = host.bounds;
+     if (_account) {
+-        UIView *blur = ExteriaBlurBackdrop(host, self.bounds);
++        BOOL opaque = ExteriaThemeIsApple() && ExteriaThemeAppleOpaque();
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
++        if (@available(iOS 8.0,*)) opaque = opaque || UIAccessibilityIsReduceTransparencyEnabled();
++#endif
++        UIView *blur = opaque ? nil : ExteriaSystemBlur(YES);
++        if (!blur && !opaque) blur = ExteriaBlurBackdrop(host,self.bounds);
++        self.backgroundColor = [UIColor blackColor];
+         if (blur) {
++            self.backgroundColor = [UIColor clearColor];
++            blur.frame = self.bounds;
++            blur.userInteractionEnabled = NO;
+             blur.autoresizingMask = self.autoresizingMask;
+             [self insertSubview:blur belowSubview:_scroll];
+         }
+         UIView *shade = [[[UIView alloc] initWithFrame:self.bounds] autorelease];
+-        shade.backgroundColor = [UIColor colorWithWhite:0 alpha:ExteriaThemeIsDark() ? 0.5 : 0.72];
++        shade.backgroundColor = [UIColor colorWithWhite:0 alpha:blur ? .62 : .94];
++        shade.userInteractionEnabled = NO;
+         shade.autoresizingMask = self.autoresizingMask;
+         [self insertSubview:shade belowSubview:_scroll];
+     }
+@@ -1373,17 +1426,9 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ }
+ 
+ - (void)refreshFakeGramDisplay {
+-    if (!_own || !_session || !ExteriaFakeGiftsEnabled(_session)) { [self updateBalance]; return; }
+-    NSString *balance = ExteriaFakeGramBalance(_session);
+-    if (!balance.length) balance = @"0";
+-    NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
+-    balance = [balance stringByReplacingOccurrencesOfString:@"." withString:separator];
+-    self.hidden = NO;
+-    NSString *title = [NSString stringWithFormat:NSLocalizedString(@"gram.preview.balance", nil), balance];
+-    NSMutableAttributedString *line = [[[NSMutableAttributedString alloc] initWithString:title attributes:@{
+-        NSForegroundColorAttributeName:ExteriaColorTitle(), NSFontAttributeName:ExteriaFontSemibold(12)}] autorelease];
+-    [_gram setAttributedTitle:line forState:UIControlStateNormal];
+-    _gram.accessibilityLabel = title;
++    /* Callers refresh the profile after mode changes. The real profile is
++       never overwritten by the practice balance in LarpGram settings. */
++    [self updateBalance];
+ }
+ 
+ - (void)insertHoursInRows:(NSMutableArray *)rows inlineRange:(BOOL)inlineRange {
+@@ -1415,12 +1460,10 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ 
+ - (void)wallet {
+     if (!self.window || LarpWalletPresented(self.window)) return;
+-    BOOL visual = _own && _session && ExteriaFakeGiftsEnabled(_session);
+     if (!_wallet.address[0]) return;
+     ExteriaDetailSheet *sheet = [[[ExteriaDetailSheet alloc] initWithFrame:CGRectZero] autorelease];
+     [sheet setWalletDecorationMedia:_decorationMedia];
+     [sheet showWallet:_wallet session:_session own:_own owner:_owner];
+-    if (visual) [sheet showGiftAmount:ExteriaFakeGramBalance(_session)];
+     [sheet showFrom:_gram];
+ }
+ @end
+diff --git a/app/lifecycle/exteria_back_swipe.m b/app/lifecycle/exteria_back_swipe.m
+index e199148..c8bf84b 100644
+--- a/app/lifecycle/exteria_back_swipe.m
++++ b/app/lifecycle/exteria_back_swipe.m
+@@ -32,6 +32,9 @@
+     UIGestureRecognizer *_systemPan;
+     BOOL _systemPanEnabled;
+     CGFloat _width;
++    CGFloat _travel;
++    float _topOpacity;
++    BOOL _topHidden;
+     BOOL _active;
+ }
+ @end
+@@ -207,10 +210,14 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+     UIView *host = top.view.superview;
+     _width = top.view.bounds.size.width;
+     if (_width <= 0) return;
++    // Account for an inset page inside a wider navigation container.
++    _travel = MAX(_width, CGRectGetMaxX(host.bounds) - CGRectGetMinX(top.view.frame));
+     _active = YES;
+     _top = [top.view retain];
+     _below = [below.view retain];
+     _topTransform = _top.transform;
++    _topOpacity = _top.layer.opacity;
++    _topHidden = _top.hidden;
+     _belowHost = [_below.superview retain];
+     _belowIndex = [_belowHost.subviews indexOfObjectIdenticalTo:_below];
+     _belowBounds = _below.bounds;
+@@ -245,25 +252,53 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+     _top.layer.shadowPath = [UIBezierPath bezierPathWithRect:_top.bounds].CGPath;
+ }
+ 
++/* Fade only the last narrow sliver of the outgoing page, including its
++   fixed shadow. At progress 1 it is completely invisible before UIKit
++   removes the controller. Cancellation restores the original opacity. */
++static CGFloat ExteriaBackOutgoingFactor(CGFloat progress) {
++    return MAX(0,MIN(1,(1-progress)/.025));
++}
++
+ - (void)moveTo:(CGFloat)x {
+     CGFloat progress = MAX(0, MIN(1, x / _width));
+-    _top.transform = CGAffineTransformTranslate(_topTransform, progress * _width, 0);
++    CGAffineTransform position = _topTransform;
++    position.tx += progress * _travel;
++    _top.transform = position;
++    _top.layer.opacity = _topOpacity * ExteriaBackOutgoingFactor(progress);
++    _top.layer.shadowOpacity = .3f * ExteriaBackOutgoingFactor(progress);
+     _below.transform = CGAffineTransformMakeTranslation(-_width * PARALLAX * (1 - progress), 0);
+     _dim.alpha = 1 - progress;
+ }
+ 
+ /* puts every view back as the navigation controller expects to find it, whichever way the swipe ended */
+ - (void)finishPopping:(BOOL)pops {
++    if (!_active) return;
++    _active = NO; // removing release animations must not re-enter completion
+     /* Only the original top controller may be removed by this gesture. */
+     BOOL popped = pops && _navigation.topViewController.view == _top;
+-    /* Restore transforms before letting UIKit move/reparent either view.
+-       The final animation frame is already offscreen; no frame is committed
+-       between these statements on the main thread. */
++    [CATransaction begin];
++    [CATransaction setDisableActions:YES];
++    if (popped) _top.hidden = YES;
++    [_top.layer removeAnimationForKey:@"exteria.back"];
++    [_top.layer removeAnimationForKey:@"exteria.back.opacity"];
++    [_top.layer removeAnimationForKey:@"exteria.back.shadow"];
++    [_below.layer removeAnimationForKey:@"exteria.back"];
++    [_dim.layer removeAnimationForKey:@"exteria.back"];
++    /* Restore model geometry while the outgoing page is concealed, before
++       UIKit installs the previous controller. */
+     _top.transform = _topTransform;
+     _below.transform = CGAffineTransformIdentity;
+     ExteriaUnlockNavigationInsets(_top);
+     ExteriaUnlockNavigationInsets(_below);
+-    if (popped) [_navigation popViewControllerAnimated:NO];
++    if (popped) {
++        [_navigation popViewControllerAnimated:NO];
++        popped = _navigation.topViewController.view != _top;
++        // UIKit's nonanimated pop normally detaches the old content itself.
++        // Remove only a stale outgoing view left attached after a successful pop.
++        if (popped && _top.superview) [_top removeFromSuperview];
++    }
++    _top.layer.opacity = _topOpacity;
++    _top.hidden = _topHidden;
+     _top.layer.shadowColor = _shadowColor;
+     _top.layer.shadowPath = _shadowPath;
+     _top.layer.shadowOpacity = _shadowOpacity;
+@@ -292,7 +327,7 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+     _top = nil;
+     [_below release];
+     _below = nil;
+-    _active = NO;
++    [CATransaction commit];
+ }
+ 
+ - (void)releaseSwipe:(exteria_motion_swipe)plan velocity:(CGFloat)velocity {
+@@ -300,20 +335,33 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+     NSMutableArray *front = [NSMutableArray arrayWithCapacity:49];
+     NSMutableArray *back = [NSMutableArray arrayWithCapacity:49];
+     NSMutableArray *shade = [NSMutableArray arrayWithCapacity:49];
++    NSMutableArray *opacity = [NSMutableArray arrayWithCapacity:49];
++    NSMutableArray *shadow = [NSMutableArray arrayWithCapacity:49];
+     for (int i = 0; i <= 48; ++i) {
+-        CGFloat progress = exteria_motion_apple_release(plan.progress, target, MAX(-2.25, MIN(2.25, velocity / _width)), i / 120.0);
+-        CGAffineTransform top = CGAffineTransformTranslate(_topTransform, progress * _width, 0);
++        CGFloat progress = i == 48 ? target : exteria_motion_apple_release(plan.progress, target, MAX(-2.25, MIN(2.25, velocity / _width)), i / 120.0);
++        CGAffineTransform top = _topTransform;
++        top.tx += progress * _travel;
+         [front addObject:[NSValue valueWithCATransform3D:CATransform3DMakeAffineTransform(top)]];
+         [back addObject:[NSNumber numberWithDouble:-_width * PARALLAX * (1 - progress)]];
+         [shade addObject:[NSNumber numberWithDouble:1 - progress]];
++        CGFloat factor = ExteriaBackOutgoingFactor(progress);
++        [opacity addObject:[NSNumber numberWithDouble:_topOpacity * factor]];
++        [shadow addObject:[NSNumber numberWithDouble:.3 * factor]];
+     }
+     CAKeyframeAnimation *outgoing = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+     CAKeyframeAnimation *incoming = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.x"];
+     CAKeyframeAnimation *dim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
++    CAKeyframeAnimation *outgoingOpacity = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
++    CAKeyframeAnimation *outgoingShadow = [CAKeyframeAnimation animationWithKeyPath:@"shadowOpacity"];
+     outgoing.values = front;
+     incoming.values = back;
+     dim.values = shade;
+-    outgoing.duration = incoming.duration = dim.duration = 0.4;
++    outgoingOpacity.values = opacity;
++    outgoingShadow.values = shadow;
++    for (CAKeyframeAnimation *track in @[outgoing,incoming,dim,outgoingOpacity,outgoingShadow]) {
++        track.duration = .4;
++        track.calculationMode = kCAAnimationLinear;
++    }
+     [CATransaction begin];
+     [CATransaction setDisableActions:YES];
+     UIView *releasedPage = _top;
+@@ -322,6 +370,8 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+     }];
+     [self moveTo:target * _width];
+     [_top.layer addAnimation:outgoing forKey:@"exteria.back"];
++    [_top.layer addAnimation:outgoingOpacity forKey:@"exteria.back.opacity"];
++    [_top.layer addAnimation:outgoingShadow forKey:@"exteria.back.shadow"];
+     [_below.layer addAnimation:incoming forKey:@"exteria.back"];
+     [_dim.layer addAnimation:dim forKey:@"exteria.back"];
+     [CATransaction commit];
+@@ -349,8 +399,8 @@ static BOOL ExteriaViewTakesRightwardDrag(UIView *view) {
+         CGFloat velocity = [pan velocityInView:_navigation.view].x;
+         exteria_motion_swipe plan = exteria_motion_back_swipe(_width, x, velocity, pan.state == UIGestureRecognizerStateEnded);
+         // The final event can include movement never displayed during a fast flick.
+-        if (ExteriaThemeIsApple() && _width > 0)
+-            plan.progress = MAX(0, MIN(1, (_top.transform.tx - _topTransform.tx) / _width));
++        if (ExteriaThemeIsApple() && _travel > 0)
++            plan.progress = MAX(0, MIN(1, (_top.transform.tx - _topTransform.tx) / _travel));
+         else [self moveTo:(CGFloat)plan.progress * _width];
+         if (ExteriaReduceMotionEnabled() || (plan.duration == 0 && (!ExteriaThemeIsApple() || _width <= 0))) {
+             [self moveTo:plan.completes ? _width : 0];
+diff --git a/app/net/exteria_session_gifts.m b/app/net/exteria_session_gifts.m
+index 2510908..1da243b 100644
+--- a/app/net/exteria_session_gifts.m
++++ b/app/net/exteria_session_gifts.m
+@@ -117,10 +117,13 @@ extern BOOL LarpBlocksStarPayments(ExteriaSession *session);
+                 const exteria_tl_value *prices = exteria_tl_get(item, "resell_amount");
+                 if (!prices || prices->kind != EXTERIA_TL_V_VEC) continue;
+                 int64_t grams = 0;
++                row.stars = 0; /* never reuse the price of a non-listing gift */
+                 for (uint32_t j = 0; j < prices->u.vec.count; ++j) {
+                     const exteria_tl_value *price = prices->u.vec.items[j];
+-                    if (exteria_tl_is(price, EXTERIA_TL_ID_starsTonAmount)) exteria_tl_get_i64(price, "amount", &grams);
+-                    if (exteria_tl_is(price, EXTERIA_TL_ID_starsAmount)) exteria_tl_get_i64(price, "amount", &row.stars);
++                    int64_t amount = 0;
++                    if (exteria_tl_get_i64(price, "amount", &amount) != EXTERIA_OK || amount <= 0) continue;
++                    if (exteria_tl_is(price, EXTERIA_TL_ID_starsTonAmount)) grams = amount;
++                    else if (exteria_tl_is(price, EXTERIA_TL_ID_starsAmount)) row.stars = amount;
+                 }
+                 if (row.stars > 0 || grams > 0) {
+                     ExteriaStarGift *gift = [ExteriaStarGift giftWithRow:&row];
+diff --git a/tests/python/test_gram_wallet_card_presentation_source.py b/tests/python/test_gram_wallet_card_presentation_source.py
+index c712862..8437a9c 100644
+--- a/tests/python/test_gram_wallet_card_presentation_source.py
++++ b/tests/python/test_gram_wallet_card_presentation_source.py
+@@ -19,10 +19,14 @@ class WalletCardPresentation(unittest.TestCase):
+         self.assertIn('NSLocalizedString(@"gram.preview.wallet", nil)', local)
+         self.assertNotIn('Fake TG Gifts', local)
+         marker = method("- (void)refreshFakeGramDisplay", "- (void)insertHoursInRows")
+-        self.assertIn('NSLocalizedString(@"gram.preview.balance", nil)', marker)
+-        self.assertNotIn('NSLocalizedString(@"gram.balance", nil)', marker)
+-        self.assertIn('[self updateBalance]; return;', marker)
+-        self.assertIn('_gram.accessibilityLabel = title;', marker)
++        self.assertIn('[self updateBalance];', marker)
++        self.assertNotIn('ExteriaFakeGramBalance', marker)
++        real = method("- (void)wallet {", "@end")
++        self.assertIn('[sheet showWallet:_wallet session:_session own:_own owner:_owner]', real)
++        self.assertNotIn('showGiftAmount:', real)
++        self.assertNotIn('ExteriaFakeGiftsEnabled', real)
++        update = method("- (void)updateBalance {", "- (void)configure:")
++        self.assertIn('gram_number(exteria_gram_display_balance(_wallet.balance))', update)
+ 
+     def test_local_controls_never_reach_real_wallet_operations(self):
+         for start, end in [
+@@ -67,7 +71,7 @@ class WalletCardPresentation(unittest.TestCase):
+         # compact layouts. Verify clearance, not device text rasterisation.
+         for width in range(280, 1025):
+             panel = max(0,min(480,width-24))
+-            inner = max(0,panel-12)
++            inner = max(0,panel-20)
+             h = int(inner * 0.595)
+             chip_w = 44 if inner < 240 else 52
+             chip_x = max(0,inner-chip_w-39)
+diff --git a/tests/python/test_gram_wallet_source.py b/tests/python/test_gram_wallet_source.py
+index a2ac3f0..2a0c05e 100644
+--- a/tests/python/test_gram_wallet_source.py
++++ b/tests/python/test_gram_wallet_source.py
+@@ -106,27 +106,137 @@ class RealWalletLifecycle(unittest.TestCase):
+                                   check=True, capture_output=True, text=True).stdout
+         except (OSError, subprocess.CalledProcessError):
+             self.skipTest("published baseline commit not present in this checkout")
+-        # V16 changes presentation and adds three early sample-mode guards.
+-        # Preserve the actual address parse, balance/rate/owner data and the entire
+-        # QR construction, plus exactly the real copy/provider/history bodies.
++        # Financial operations and formatting stay byte-for-byte equivalent
++        # to V8. The only permitted differences below are exact, reviewed
++        # changes; normalize each once before comparing the entire old span.
++        def reviewed(text, changes):
++            for current, historical in changes:
++                self.assertEqual(text.count(current), 1, current)
++                text = text.replace(current, historical, 1)
++            return text
++
++        def historical(path):
++            return subprocess.check_output(["git", "show", BASE + ":" + path], cwd=ROOT)
++
++        def current(path):
++            return (ROOT / path).read_bytes()
++
+         show = "- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {"
+         for start, end in [
+             (show, "_panel.backgroundColor"),
+             ("int64_t visible = exteria_gram_display_balance(wallet.balance);", "_unit = detail_label"),
+-            ("if (!wallet.balance) _usd.text = LarpUSD(0);", "_holder = [[[ExteriaEmojiLabel"),
+-            ("_holder.text = owner;", "_chip = detail_button"),
+             ('NSString *url = [@"ton://transfer/" stringByAppendingString:_account];', "- (void)layoutReceive"),
+             ("- (void)updateBalance {", "- (CGFloat)layoutMusic:"),
++            ("static NSString *LarpUSD(", "// Facets"),
+         ]:
+-            self.assertEqual(between(base, start, end), between(self.profile, start, end))
++            with self.subTest(start=start):
++                self.assertEqual(between(base, start, end), between(self.profile, start, end))
++
++        # The amount formatter itself did not change; the new owner helper
++        # was inserted after it, so compare precisely through its closing brace.
++        number = "static NSString *gram_number("
++        self.assertEqual(between(base, number, "\n}"), between(self.profile, number, "\n}"))
++
++        rate_start = "if (!wallet.balance) _usd.text = LarpUSD(0);"
++        rate_end = "_holder = [[[ExteriaEmojiLabel"
++        rate = between(self.profile, rate_start, rate_end)
++        self.assertEqual(between(base, rate_start, rate_end), reviewed(rate, [
++            ('        _usd.text = @"$ —";\n', ""),
++            ("if (!sheet || sheet->_closing) return;", "if (!sheet) return;"),
++            ("if (error.length || !isfinite(rate) || rate <= 0 || !isfinite(cents)) {",
++             "if (error || !isfinite(cents)) {"),
++        ]))
++
++        # V17's only holder change replaces the nil own-wallet label with a
++        # validated Telegram identity (cached or fetched via the same session).
++        # Third-party/public wallet names retain their exact original source.
++        owner_start = "_holder = [[[ExteriaEmojiLabel"
++        owner_end = "_chip = detail_button"
++        owner = between(self.profile, owner_start, owner_end)
++        self.assertEqual(between(base, owner_start, owner_end), reviewed(owner, [
++            ("    NSString *verifiedHolder = own ? LarpWalletSelfLabel(session, [session ownPerson]) : owner;\n"
++             "    _holder.text = verifiedHolder;\n", "    _holder.text = owner;\n"),
++            ("    if (own && !verifiedHolder.length && session) {\n"
++             "        ExteriaWeakReference *weak = _weak;\n"
++             "        [session loadSelf:^(NSArray *items, NSString *error) {\n"
++             "            ExteriaDetailSheet *sheet = weak.target;\n"
++             "            if (!sheet || sheet->_closing || sheet->_session != session || error.length) return;\n"
++             "            NSString *label = LarpWalletSelfLabel(session, items.count ? [items objectAtIndex:0] : nil);\n"
++             "            if (label.length) sheet->_holder.text = label;\n"
++             "        }];\n"
++             "    }\n", ""),
++        ]))
++        self.assertEqual(
++            between(self.profile, "static NSString *LarpWalletSelfLabel(", "static NSString *gram_amount"),
++            "static NSString *LarpWalletSelfLabel(ExteriaSession *session, ExteriaPerson *person) {\n"
++            "    if (!session || ![person isKindOfClass:[ExteriaPerson class]]) return nil;\n"
++            "    long long account = [ExteriaSession accountIdInDirectory:session.directory];\n"
++            "    if (account <= 0 || person.userId != account) return nil;\n"
++            "    if (person.name.length) return person.name;\n"
++            '    return person.username.length ? [@"@" stringByAppendingString:person.username] : nil;\n'
++            "}\n\n")
++        session_path = "app/net/exteria_session.m"
++        session_v8 = historical(session_path).decode("utf-8")
++        session_now = current(session_path).decode("utf-8")
++        for start, end in [
++            ("+ (long long)accountIdInDirectory:", "static NSString *ExteriaMachineName("),
++            ("- (ExteriaPerson *)ownPerson {", "- (void)loadSelf:"),
++            ("- (void)loadSelf:", "\n- ("),
++        ]:
++            with self.subTest(start=start):
++                self.assertEqual(between(session_v8, start, end), between(session_now, start, end))
++
+         display = between(self.profile, show, "- (void)layoutReceive")
+         self.assertEqual(display.count("_account ="), 1)
+         self.assertIn("_address.accessibilityLabel = _account;", display)
++        self.assertIn(
++            "    NSMutableString *code = [NSMutableString string];\n"
++            "    for (NSUInteger i = 0; i < _account.length; i += 4) {\n"
++            '        if (i) [code appendString:i == 24 ? @"\\n" : @" "];\n'
++            "        [code appendString:[_account substringWithRange:NSMakeRange(i, MIN(4, _account.length - i))]];\n"
++            "    }\n"
++            "    _address.text = code;\n"
++            "    _address.accessibilityLabel = _account;\n", display)
++
+         actions = between(self.profile, "- (void)copyAddress {", "- (void)layoutSubviews")
+         guard = "    if (_sample) return;\n"
+         self.assertEqual(actions.count(guard), 3)
+         self.assertEqual(between(base, "- (void)copyAddress {", "- (void)layoutSubviews"), actions.replace(guard, ""))
+ 
++        # Independently audit the actual authenticated RPCs, not merely their
++        # Objective-C view calls. Pre-V17 history was extended to request both
++        # directions and safely display signed amounts; assert those exact
++        # changes and preserve every other historical request/validation byte.
++        rpc_path = "app/net/exteria_session_profile.m"
++        rpc_v8 = historical(rpc_path).decode("utf-8")
++        rpc_now = current(rpc_path).decode("utf-8")
++        self.assertEqual(
++            between(rpc_v8, "- (void)loadGramUsdRate:", "- (void)loadGramHistory:"),
++            between(rpc_now, "- (void)loadGramUsdRate:", "- (void)loadGramHistory:"))
++        history = between(rpc_now, "- (void)loadGramHistory:", "- (void)loadFullUserOfDialog:")
++        self.assertEqual(
++            between(rpc_v8, "- (void)loadGramHistory:", "- (void)loadFullUserOfDialog:"),
++            reviewed(history, [
++                ('        exteria_status status = exteria_tl_set_flag(*request,"inbound");\n'
++                 '        if (status == EXTERIA_OK) status = exteria_tl_set_flag(*request,"outbound");\n'
++                 '        if (status == EXTERIA_OK) status = exteria_tl_set_str(arena, *request, "offset", "");\n',
++                 '        exteria_status status = exteria_tl_set_str(arena, *request, "offset", "");\n'),
++                ("amount == INT64_MIN", "amount < 0"),
++                ("numberWithLongLong:amount < 0 ? -amount : amount", "numberWithLongLong:amount"),
++            ]))
++        core = "core/chats/exteria_profile.c"
++        self.assertEqual(
++            between(historical(core).decode("utf-8"), "int64_t exteria_gram_display_balance(", "exteria_status exteria_full_user_parse("),
++            between(current(core).decode("utf-8"), "int64_t exteria_gram_display_balance(", "exteria_status exteria_full_user_parse("))
++        for path in (
++            "core/layout/exteria_qr.c",
++            "core/layout/exteria_qr.h",
++            "app/features/auth/exteria_qr_view.m",
++            "app/features/auth/exteria_qr_view.h",
++        ):
++            with self.subTest(path=path):
++                self.assertEqual(historical(path), current(path))
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/python/test_navigation_layout.py b/tests/python/test_navigation_layout.py
+index 317ed7d..1bc8fee 100644
+--- a/tests/python/test_navigation_layout.py
++++ b/tests/python/test_navigation_layout.py
+@@ -61,7 +61,7 @@ class NavigationLayoutTests(unittest.TestCase):
+ 
+     def test_reduce_motion_skips_avatar_bounce_and_swipe_settle(self):
+         self.assertIn('if (!ExteriaReduceMotionEnabled() && [UIView areAnimationsEnabled]) [layer addAnimation:jump', self.root)
+-        self.assertIn('if (plan.duration == 0 || ExteriaReduceMotionEnabled())', self.swipe)
++        self.assertIn('if (ExteriaReduceMotionEnabled() || (plan.duration == 0', self.swipe)
+ 
+     def test_automatic_locale_is_explicitly_resolved(self):
+         method = self.language[self.language.index('void ExteriaApplyInterfaceLanguage'):self.language.index('void ExteriaSetInterfaceLanguage')]
+diff --git a/tests/python/test_v17_media_source.py b/tests/python/test_v17_media_source.py
+new file mode 100644
+index 0000000..1180878
+--- /dev/null
++++ b/tests/python/test_v17_media_source.py
+@@ -0,0 +1,84 @@
++"""Host source and geometry contracts for the real resale display and marked Premium preview.\nDoes not exercise UIKit rendering or a real transaction.\n"""
++from pathlib import Path
++import unittest, math
++root=Path(__file__).resolve().parents[2]
++def read(path): return (root/path).read_text(encoding='utf-8')
++G=lambda name:read('app/features/gifts/exteria_gift_'+name)
++def between(s,a,b): return s[s.index(a):s.index(b,s.index(a)+len(a))]
++A=G('catalog_controller.m')
++V=G('grid_view.m')
++D=G('detail_controller.m')
++F=G('facts_view.m')
++R=G('backdrop_view.m')
++N=read('app/net/exteria_session_gifts.m')
++C=read('app/features/chats/exteria_gift_card.m')
++M=read('app/features/settings/exteria_visual_gram.m')
++class V17MediaSource(unittest.TestCase):
++ def test_real_resale_amounts_do_not_convert(self):
++  code=between(N,'const exteria_tl_value *prices =','const uint8_t *bytes = NULL;')
++  self.assertIn('row.stars = 0;',code)
++  self.assertIn('amount <= 0',code)
++  self.assertIn('EXTERIA_TL_ID_starsTonAmount)) grams = amount;',code)
++  self.assertIn('EXTERIA_TL_ID_starsAmount)) row.stars = amount;',code)
++  for x in ('exteria_gram_display_balance','exteria_gram_price','*100','/100'): self.assertNotIn(x,code)
++ def test_market_badge_and_exact_quote_fallback(self):
++  self.assertIn('tile.gramListing = tile.marketListing && gift.gramPrice > 0;',A)
++  self.assertIn('tile.starsAmount = gift.stars > 0 ? gift.stars : 0;',A)
++  self.assertIn('tile.gramAmount = !tile.starsAmount && tile.gramListing ? gift.gramPrice : 0;',A)
++  self.assertIn('_gramBadge.hidden = !(_listing && info.gramListing);',V)
++  self.assertIn('_listing = info.marketListing && info.unique && !_card && !_story;',V)
++ def test_raised_ribbon_is_scoped(self):
++  self.assertIn('_ribbonView.raised = _listing;',V)
++  for x in ('CGContextSetShadowWithColor','CGContextDrawLinearGradient','CGContextStrokePath'):
++   self.assertIn(x,R[R.index('@implementation ExteriaGiftRibbonView'):])
++ def test_filters_keep_real_network_calls(self):
++  for x in ('[self installPriceMenu:chip]','@selector(chipTapped:)','[self.session larpListings:','[self layoutMarketChips]'):
++   self.assertIn(x,A)
++  self.assertIn('CAGradientLayer *fill',A)
++ def test_real_listing_is_inspection_only(self):
++  self.assertNotIn('larpCollect',D)
++  self.assertNotIn('ExteriaFakeBuyCollectible',D)
++  self.assertIn('self.larpListing && !gift.local',D)
++  self.assertIn('Purchase in Telegram.',D)
++  self.assertIn('if (gift.stars > 0) [_facts addRow:ExteriaLarpText(@"Stars price"',D)
++  self.assertNotIn('tonviewer.com',D)
++ def test_facts_are_readable(self):
++  self.assertIn('_facts.listingStyle = self.larpListing && !gift.local;',D)
++  self.assertIn('if (_listingStyle) return floor(width * 0.30);',F)
++  self.assertIn('CGFloat room = MAX(0,width - x - PAD - reserved);',F)
++ def test_preview_animation_is_labeled_and_bounded(self):
++  self.assertIn('Only on this device. No subscription was sent.',M)
++  self.assertIn('LarpPremiumPreviewNotice()',C)
++  body=between(C,'- (void)showPreviewBurst {','- (void)discard {')
++  self.assertIn('!LarpPremiumPreviewMonths(_layout.gift)',body)
++  self.assertIn('! [self animationAllowed]'.replace('! ','!'),body)
++  self.assertIn('lowPowerModeEnabled',body)
++  self.assertIn('burst.birthRate = 0',body)
++  self.assertIn('1.25*NSEC_PER_SEC',body)
++  self.assertIn('owner->_previewBurst == burst',body)
++  self.assertIn('below:_text.layer',body)
++  self.assertIn('[self stopPreviewBurst]',C)
++  self.assertNotIn('sendMessage',body)
++ def test_grid_and_facts_geometry(self):
++  cases=0
++  for w in range(72,201):
++   for gram,stars in [(0,100),(6789,0),(6789,100)]:
++    badge=min(22,math.floor(w*.19)); c0=w-min(76,w*.54)
++    assert 5+badge<c0
++    # gap to price (height is market tile ratio 1.37)
++    height=math.floor(w*1.37); y=height-37
++    side=max(0,math.floor(min(w*.74,height-64)))
++    art=(height-side-19)//2+side
++    self.assertLessEqual(art,y)
++    self.assertGreaterEqual(y,0)
++    self.assertEqual((stars if stars>0 else gram),stars or gram)
++    cases+=1
++  self.assertEqual(cases,387)
++  for width in range(240,481):
++   split=math.floor(width*.30)
++   for pill in (0,20,40,56):
++    room=width-split-28-(pill+22 if pill else 0)
++    self.assertGreater(room,0)
++    self.assertLessEqual(split+14+room+(pill+22 if pill else 0),width-14)
++if __name__=='__main__':
++    unittest.main()
+diff --git a/tests/python/test_wallet_swipe_reference_source.py b/tests/python/test_wallet_swipe_reference_source.py
+new file mode 100644
+index 0000000..d7c91cb
+--- /dev/null
++++ b/tests/python/test_wallet_swipe_reference_source.py
+@@ -0,0 +1,78 @@
++"""Host contracts for genuine-wallet reference layout and swipe cleanup."""
++from pathlib import Path
++import math
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++WALLET = (ROOT / "app/features/profile/exteria_profile_details.m").read_text(encoding="utf-8")
++SWIPE = (ROOT / "app/lifecycle/exteria_back_swipe.m").read_text(encoding="utf-8")
++
++def method(src, start, end):
++    i = src.index(start)
++    return src[i:src.index(end, i + len(start))]
++
++class WalletSwipeReferenceTests(unittest.TestCase):
++    def test_real_owner_is_same_authenticated_account(self):
++        owner = method(WALLET,"static NSString *LarpWalletSelfLabel", "static NSString *gram_amount")
++        self.assertIn("person.userId != account",owner)
++        self.assertIn("accountIdInDirectory:session.directory",owner)
++        self.assertIn("person.name",owner)
++        wallet = method(WALLET,"- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {","- (void)layoutReceive")
++        self.assertIn("LarpWalletSelfLabel(session, [session ownPerson])",wallet)
++        self.assertIn("[session loadSelf:",wallet)
++        self.assertIn("sheet->_session != session",wallet)
++        self.assertIn("sheet->_holder.text = label",wallet)
++
++    def test_real_balance_usd_and_qr_have_real_sources(self):
++        wallet = method(WALLET,"- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {","- (void)layoutReceive")
++        self.assertIn("gram_number(visible)",wallet)
++        self.assertIn("wallet.balance / 1000000000.0 * rate",wallet)
++        self.assertIn("rate <= 0 || !isfinite(cents)",wallet)
++        self.assertIn('_usd.text = @"$ —";',wallet)
++        self.assertIn('NSString *url = [@"ton://transfer/" stringByAppendingString:_account]',wallet)
++        self.assertIn('_address.accessibilityLabel = _account',wallet)
++        self.assertNotIn('ExteriaFakeGramBalance',wallet)
++        self.assertIn('own ? @"gram.money" : @"gram.copy"',wallet)
++
++    def test_dark_native_blur_with_opaque_fallback(self):
++        attach = method(WALLET,"- (void)showFrom:(UIView *)source {","- (void)walletMotionPolicyChanged:")
++        self.assertIn("UIAccessibilityIsReduceTransparencyEnabled()",attach)
++        self.assertIn("opaque ? nil : ExteriaSystemBlur(YES)",attach)
++        self.assertIn("[self insertSubview:blur belowSubview:_scroll]",attach)
++        self.assertIn("self.backgroundColor = [UIColor blackColor]",attach)
++
++    def test_release_tracks_synchronize_including_residual_shadow(self):
++        release = method(SWIPE,"- (void)releaseSwipe:","- (void)panned:")
++        self.assertIn("i == 48 ? target",release)
++        self.assertIn("top.tx += progress * _travel",release)
++        self.assertIn("ExteriaBackOutgoingFactor(progress)",release)
++        self.assertIn("track.duration = .4",release)
++        self.assertIn('addAnimation:outgoingOpacity forKey:@"exteria.back.opacity"',release)
++        self.assertIn('addAnimation:outgoingShadow forKey:@"exteria.back.shadow"',release)
++
++    def test_pop_conceals_outgoing_before_reset_and_cancels_cleanly(self):
++        finish=method(SWIPE,"- (void)finishPopping:","- (void)releaseSwipe:")
++        self.assertLess(finish.index("_active = NO"),finish.index("removeAnimationForKey"))
++        self.assertLess(finish.index("if (popped) _top.hidden = YES"),finish.index("_top.transform = _topTransform"))
++        self.assertLess(finish.index("_top.transform = _topTransform"),finish.index("popViewControllerAnimated:NO"))
++        self.assertLess(finish.index("if (popped && _top.superview) [_top removeFromSuperview]"),finish.index("_top.hidden = _topHidden"))
++        self.assertIn("_top.layer.opacity = _topOpacity",finish)
++        self.assertIn("if (!popped && _navigation.topViewController.view != _below)",finish)
++
++    def test_host_geometry_and_terminal_sliver_opacity(self):
++        self.assertIn("CGRectGetMaxX(host.bounds) - CGRectGetMinX(top.view.frame)",SWIPE)
++        self.assertIn("(1-progress)/.025", SWIPE)
++        for width in range(280,1025):
++            for inset in (-4,0,8,24):
++                for extra in (0,12,48):
++                    host_right=width+extra
++                    travel=max(width,host_right-inset)
++                    self.assertGreaterEqual(inset+travel,host_right)
++                    for progress in (0,.3,.95,.975,.99,1):
++                        factor=max(0,min(1,(1-progress)/.025))
++                        self.assertGreaterEqual(factor,0)
++                        self.assertLessEqual(factor,1)
++                        if progress == 1:
++                            self.assertEqual(factor,0)
++                        if progress <= .95:
++                            self.assertEqual(factor,1)

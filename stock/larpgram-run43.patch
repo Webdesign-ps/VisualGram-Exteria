@@ -1,0 +1,357 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index d0e5001..58c43c2 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -1380,6 +1380,7 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+         }];
+     }
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(liteModeChanged) name:ExteriaLiteModeDidChangeNotification object:nil];
++    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(fakeGiftsChanged:) name:ExteriaFakeGiftsDidChangeNotification object:nil];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(readOutboxChanged:) name:ExteriaReadOutboxDidChangeNotification object:_session];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(userStatusChanged:) name:ExteriaUserStatusDidChangeNotification object:_session];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(timesChanged) name:ExteriaTimeDidChangeNotification object:nil];
+@@ -1426,6 +1427,27 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+ 
+ #pragma mark bots
+ 
++/* a fake gift bought, sent or transferred while this chat is underneath
++   must appear right away, not only after leaving and re-entering the chat */
++- (void)fakeGiftsChanged:(NSNotification *)note {
++    (void)note;
++    if (!_loadedFirst || _window || _pinnedList) return;
++    if (!ExteriaFakeGiftsEnabled(_session) && !LarpPremiumEnabled(_session)) return;
++    UITableView *table = _table;
++    BOOL nearBottom = YES;
++    if (table && table.contentSize.height > table.bounds.size.height) {
++        CGFloat maxY = table.contentSize.height - table.bounds.size.height;
++        nearBottom = table.contentOffset.y >= maxY - 240;
++    }
++    [self rebuildItems];
++    if (nearBottom && table && [table numberOfRowsInSection:0] > 0) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if ([table numberOfRowsInSection:0] > 0)
++                [table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:[table numberOfRowsInSection:0] - 1 inSection:0] atScrollPosition:UITableViewScrollPositionBottom animated:NO];
++        });
++    }
++}
++
+ - (void)applyDraft:(NSString *)text {
+     if (!text.length || !_input) return;
+     _input.textView.text = text;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index a3208af..7983895 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1962,7 +1962,14 @@ static void LarpStyleMarketChip(UIButton *chip) {
+                 ExteriaGiftCatalogController *catalog = weak.target;
+                 if (catalog && catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
+             };
+-            [detail showInViewController:self];
++            /* in somebody else's chat the tap goes straight to Confirm
++               Transfer for that person; only in Saved Messages does the
++               own detail (transfer / wear / sell) open */
++            if (_dialog && !_dialog.saved && _dialog.peerId > 0) {
++                [detail showFakeOwnTransferToDialog:_dialog fromViewController:self];
++            } else {
++                [detail showInViewController:self];
++            }
+             return;
+         }
+         long long account = [self ownedTransferAccount];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.h b/app/features/gifts/exteria_gift_detail_controller.h
+index df68382..23ed185 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.h
++++ b/app/features/gifts/exteria_gift_detail_controller.h
+@@ -37,4 +37,8 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *gift, long long account);
+ /* shows the detail in a bottom sheet owned by the host */
+ - (void)showInViewController:(UIViewController *)host;
+ 
++/* a local owned NFT tapped in another chat's My Gifts goes straight to the
++   Confirm Transfer sheet for that chat's owner, without a detail popup */
++- (void)showFakeOwnTransferToDialog:(ExteriaDialog *)dialog fromViewController:(UIViewController *)host;
++
+ @end
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 3b99680..0260521 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -887,7 +887,8 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [super viewDidLoad];
+     self.view.backgroundColor = [UIColor colorWithWhite:.05 alpha:1];
+     ExteriaStarGift *gift = _saved.gift;
+-    _payStars = gift.stars > 0;
++    _payStars = gift.stars > 0 && LarpLocalStars(_session) >= gift.stars;
++    if (!_payStars && gift.gramPrice <= 0) _payStars = gift.stars > 0;
+     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
+     ExteriaDimmedWallpaperView *wallpaper = [[[ExteriaDimmedWallpaperView alloc] initWithFrame:self.view.bounds] autorelease];
+     wallpaper.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+@@ -1366,7 +1367,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     if (!self) return nil;
+     _saved = [gift retain];
+     /* nothing can be done with the gift of the app or a local gift, whose profile it is on */
+-    _mine = mine && !gift.customImageName && !gift.gift.local;
++    _mine = mine && !gift.customImageName;
+     _buttons = [[NSMutableArray alloc] init];
+     _convertPeriod = EXTERIA_GIFT_CONVERT_PERIOD_DEFAULT;
+     _detailWeak = [[ExteriaWeakReference referenceTo:self] retain];
+@@ -1525,7 +1526,7 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+         _heroActions = [[UIView alloc] init];
+         NSArray *titles = @[NSLocalizedString(@"gifts.transfer", nil), NSLocalizedString(@"gifts.wear.on", nil), ExteriaLarpText(@"sell", @"продати")];
+         NSArray *symbols = @[@"diamond.fill", @"crown.fill", @"tag.fill"];
+-        NSArray *actions = @[@"chooseRecipient", @"toggleWorn", @"askConvert"];
++        NSArray *actions = @[@"chooseRecipient", @"toggleWorn", gift.local ? @"sellLocalGift" : @"askConvert"];
+         for (NSUInteger i = 0; i < 3; i++) {
+             UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+             button.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
+@@ -1776,7 +1777,11 @@ static UILabel *LarpFindLabelByText(UIView *view, NSString *text) {
+ - (BOOL)listingFakeBuyable {
+     ExteriaStarGift *gift = _saved.gift;
+     if (!self.larpListing || !gift || gift.local || !gift.unique || !ExteriaFakeGiftsEnabled(self.session)) return NO;
+-    return gift.stars > 0 ? LarpLocalStars(self.session) >= 0 : gift.gramPrice > 0;
++    /* buyable when either currency covers the price: a Gram-priced listing
++       must not demand a Stars balance the user does not have */
++    BOOL starsOK = gift.stars > 0 && LarpLocalStars(self.session) >= gift.stars;
++    BOOL gramsOK = gift.gramPrice > 0 && LarpFakeGramAtLeast(self.session, gift.gramPrice);
++    return starsOK || gramsOK;
+ }
+ 
+ - (void)buyListingTapped {
+@@ -1808,12 +1813,12 @@ static UILabel *LarpFindLabelByText(UIView *view, NSString *text) {
+ - (void)askBuyListing {
+     if (_working) return;
+     ExteriaStarGift *gift = _saved.gift;
+-    if (gift.stars > 0 && LarpLocalStars(self.session) < gift.stars) {
+-        ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
+-        return;
+-    }
+-    if (gift.stars <= 0 && !LarpFakeGramAtLeast(self.session, gift.gramPrice)) {
+-        ExteriaGiftAlert(nil, ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі"));
++    /* proceed when at least one currency covers the price; the payment
++       sheet then opens on the affordable tab */
++    BOOL starsOK = gift.stars > 0 && LarpLocalStars(self.session) >= gift.stars;
++    BOOL gramsOK = gift.gramPrice > 0 && LarpFakeGramAtLeast(self.session, gift.gramPrice);
++    if (!starsOK && !gramsOK) {
++        ExteriaGiftAlert(nil, gift.gramPrice > 0 ? ExteriaLarpText(@"Not enough GRAM on your balance", @"Недостатньо GRAM на балансі") : NSLocalizedString(@"gifts.error.balance", nil));
+         return;
+     }
+     [self presentFakeTransfer];
+@@ -2438,6 +2443,23 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     [alert release];
+ }
+ 
++- (void)sellLocalGift {
++    if (_working || !_saved.gift.local) return;
++    ExteriaStarGift *gift = _saved.gift;
++    NSString *price = gift.gramPrice > 0 ? [NSString stringWithFormat:@"%@ GRAM", ExteriaListingGramPrice(gift.gramPrice)]
++        : [NSString stringWithFormat:@"%lld %@", gift.stars, ExteriaLarpText(@"Stars", @"зірок")];
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:ExteriaLarpText(@"Sell Gift", @"Продати подарунок")
++        message:[NSString stringWithFormat:ExteriaLarpText(@"Sell %@ for %@?", @"Продати %@ за %@?"), gift.title, price]
++        preferredStyle:UIAlertControllerStyleAlert];
++    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"picker.cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
++    [alert addAction:[UIAlertAction actionWithTitle:ExteriaLarpText(@"Sell", @"Продати") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++        (void)action;
++        if (ExteriaFakeSellGift(self.session, self->_saved.gift)) [self finishWithError:nil leave:YES];
++        else ExteriaGiftAlert(nil, NSLocalizedString(@"gifts.error.balance", nil));
++    }]];
++    [self presentViewController:alert animated:YES completion:nil];
++}
++
+ - (void)askConvert {
+     if (![_saved canConvertAt:(int64_t)[[NSDate date] timeIntervalSince1970] period:_convertPeriod]) {
+         [self refreshConvertButton];
+@@ -2576,6 +2598,30 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     [sheet release];
+ }
+ 
++- (void)showFakeOwnTransferToDialog:(ExteriaDialog *)dialog fromViewController:(UIViewController *)host {
++    if (!dialog || !host || !host.view.window || !_saved.gift.local) return;
++    [_recipient release];
++    _recipient = [dialog retain];
++    LarpFakeOwnTransferSheet *sheet = [[LarpFakeOwnTransferSheet alloc] init];
++    sheet.session = self.session;
++    sheet.saved = _saved;
++    sheet.dialog = _recipient;
++    sheet.avatars = self.avatars;
++    /* the sheet's copied blocks retain this controller until it is dismissed */
++    sheet.confirm = ^BOOL(NSString *note) {
++        return ExteriaFakeSendOwnedNFT(self.session, self->_recipient, self->_saved.gift, note);
++    };
++    sheet.finished = ^{
++        if (self->_changedHandler) self->_changedHandler();
++    };
++    sheet.modalPresentationStyle = UIModalPresentationPageSheet;
++    if (@available(iOS 16.0,*)) {
++        sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"fake-own-transfer" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(590,context.maximumDetentValue); }]];
++    }
++    [host presentViewController:sheet animated:YES completion:nil];
++    [sheet release];
++}
++
+ - (void)chooseRecipient {
+     if (_working) return;
+     ExteriaContactPickerController *picker = [[[ExteriaContactPickerController alloc] initWithSession:self.session avatars:self.avatars media:self.media] autorelease];
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index e922a20..0efdbe9 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -99,6 +99,40 @@ UIImage *LarpWalletGem(void) {
+     return gem;
+ }
+ 
++/* the reference wallet chip shows four QR finder squares; the system
++   qrcode symbol renders empty for this button, so the glyph is drawn */
++static UIImage *LarpWalletQrGlyph(void) {
++    static UIImage *cached;
++    if (cached) return cached;
++    CGFloat side = 24;
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side), NO, 0);
++    CGContextRef ctx = UIGraphicsGetCurrentContext();
++    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
++    [[UIColor blackColor] setFill];
++    void (^finder)(CGFloat, CGFloat) = ^(CGFloat x, CGFloat y) {
++        CGFloat s = 8;
++        CGContextFillRect(ctx, CGRectMake(x, y, s, s));
++        CGContextSetBlendMode(ctx, kCGBlendModeClear);
++        CGContextFillRect(ctx, CGRectMake(x + 2, y + 2, s - 4, s - 4));
++        CGContextSetBlendMode(ctx, kCGBlendModeNormal);
++        [[UIColor blackColor] setFill];
++        CGContextFillRect(ctx, CGRectMake(x + 3, y + 3, s - 6, s - 6));
++    };
++    finder(1, 1);
++    finder(side - 9, 1);
++    finder(1, side - 9);
++    /* bottom right: a dotted cluster instead of a finder square */
++    CGFloat bx = side - 12, by = side - 12;
++    CGContextFillRect(ctx, CGRectMake(bx, by, 4, 4));
++    CGContextFillRect(ctx, CGRectMake(bx + 6, by + 2, 4, 4));
++    CGContextFillRect(ctx, CGRectMake(bx + 2, by + 6, 4, 4));
++    CGContextFillRect(ctx, CGRectMake(bx + 8, by + 8, 3, 3));
++    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    cached = [[image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] retain];
++    return cached;
++}
++
+ static NSString *gram_number(int64_t value) {
+     NSString *number = [NSString stringWithFormat:@"%lld.%09lld", (long long)(value / 1000000000), (long long)(value % 1000000000)];
+     while ([number hasSuffix:@"0"]) number = [number substringToIndex:number.length - 1];
+@@ -703,7 +737,9 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     image.userInteractionEnabled = NO;
+     image.accessibilityElementsHidden = YES;
+     image.hidden = YES;
+-    [_card insertSubview:image atIndex:0];
++    /* on top of the card's gradient layer: inserted at index 0 the artwork
++       ended up underneath the opaque gradient and never showed */
++    [_card addSubview:image];
+     return image;
+ }
+ 
+@@ -1357,8 +1393,8 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     _chipGradient.cornerRadius = 9;
+     [_chip.layer insertSublayer:_chipGradient atIndex:0];
+     _chip.accessibilityLabel = NSLocalizedString(@"profile.qr", nil);
+-    UIImage *qrGlyph = nil;
+-    if (@available(iOS 13.0,*)) qrGlyph = [UIImage systemImageNamed:@"qrcode" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold]];
++    UIImage *qrGlyph = LarpWalletQrGlyph();
++    if (!qrGlyph && @available(iOS 13.0,*)) qrGlyph = [UIImage systemImageNamed:@"qrcode" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold]];
+     if (!qrGlyph) qrGlyph = ExteriaSymbolImage(ExteriaSymbolQr, 22, ExteriaColorOfRGB(0x34506b));
+     [_chip setImage:qrGlyph ? [qrGlyph imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : nil forState:UIControlStateNormal];
+     _chip.tintColor = ExteriaColorOfRGB(0x34506b);
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 14e8748..4f6dd99 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -62,6 +62,10 @@ NSArray *ExteriaFakeGiftableNFTs(ExteriaSession *session);
+ void ExteriaLoadGiftArtwork(ExteriaMediaCache *media, ExteriaStarGift *gift, void (^done)(NSData *animation, NSData *poster, NSData *symbolPNG));
+ /* mark a local owned NFT as gifted to dialog.peerId and record the sent copy */
+ BOOL ExteriaFakeSendOwnedNFT(ExteriaSession *session, ExteriaDialog *dialog, ExteriaStarGift *gift, NSString *note);
++/* sell an owned local NFT back: the record is removed and its price credited in Gram (or Stars) */
++BOOL ExteriaFakeSellGift(ExteriaSession *session, ExteriaStarGift *gift);
++/* posted on the main queue after every successful local-store write */
++extern NSString *const ExteriaFakeGiftsDidChangeNotification;
+ 
+ /* saved-gift lists built from the local store, no session needed; owner is the profile dialog */
+ NSArray *ExteriaFakeSavedGiftsForDialog(ExteriaDialog *owner);
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index c0588a7..d65f86b 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -333,6 +333,8 @@ static NSMutableDictionary *VGRead(ExteriaSession *session, long long account) {
+     if (!VGAccountIsActive(session,account)) return nil;
+     return VGReadInDirectory(session.directory, account);
+ }
++NSString *const ExteriaFakeGiftsDidChangeNotification = @"ExteriaFakeGiftsDidChangeNotification";
++
+ static BOOL VGWriteInDirectory(NSString *directory, long long account, NSDictionary *state) {
+     if (!state) return NO;
+     NSMutableDictionary *safe = [[state mutableCopy] autorelease];
+@@ -340,7 +342,13 @@ static BOOL VGWriteInDirectory(NSString *directory, long long account, NSDiction
+     if (state[@"localEvents"]) safe[@"localEvents"] = VGCleanEvents(state[@"localEvents"],state[@"gifts"]);
+     if ([state objectForKey:@"sent"]) safe[@"sent"] = VGCleanRecords(state[@"sent"], NO);
+     if ([state objectForKey:@"nfts"]) safe[@"nfts"] = VGCleanRecords(state[@"nfts"], YES);
+-    return VGWriteFile(VGStorePathInDirectory(directory,account,YES,NO),VGMaxStoreBytes,safe);
++    BOOL written = VGWriteFile(VGStorePathInDirectory(directory,account,YES,NO),VGMaxStoreBytes,safe);
++    if (written) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [[NSNotificationCenter defaultCenter] postNotificationName:ExteriaFakeGiftsDidChangeNotification object:nil];
++        });
++    }
++    return written;
+ }
+ static BOOL VGWrite(ExteriaSession *session, long long account, NSDictionary *state) {
+     if (!VGAccountIsActive(session,account)) return NO;
+@@ -1041,6 +1049,32 @@ BOOL ExteriaFakeSendOwnedNFT(ExteriaSession *session, ExteriaDialog *dialog, Ext
+     state[@"nfts"] = nfts;
+     return VGWrite(session, account, state);
+ }
++BOOL ExteriaFakeSellGift(ExteriaSession *session, ExteriaStarGift *gift) {
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return NO;
++    if (!gift.local || !gift.localRecordId.length) return NO;
++    NSMutableDictionary *state = VGRead(session, account);
++    if (!state) return NO;
++    NSDictionary *owned = nil;
++    for (NSDictionary *record in state[@"nfts"] ?: @[]) if ([record[@"id"] isEqual:gift.localRecordId]) { owned = record; break; }
++    if (!owned || [owned objectForKey:@"peer"]) return NO;
++    NSMutableArray *nfts = [NSMutableArray array];
++    for (NSDictionary *item in state[@"nfts"] ?: @[]) if (![item[@"id"] isEqual:gift.localRecordId]) [nfts addObject:item];
++    state[@"nfts"] = nfts;
++    /* a worn gift that is sold is no longer worn */
++    if ([state[@"wornGiftId"] isKindOfClass:[NSString class]] && [state[@"wornGiftId"] isEqual:gift.localRecordId]) [state removeObjectForKey:@"wornGiftId"];
++    if (gift.gramPrice > 0) {
++        long long current = VGGramUnits(state);
++        long long next = current + gift.gramPrice;
++        if (next < current || next > VGUnitsMax) return NO;
++        state[@"gram"] = VGFormatUnits(next);
++    } else if (gift.stars > 0) {
++        long long current = [state[@"starUnits"] isKindOfClass:[NSNumber class]] ? [state[@"starUnits"] longLongValue] : 0;
++        state[@"starUnits"] = @(current + gift.stars);
++    }
++    return VGWrite(session, account, state);
++}
++
+ NSArray *ExteriaFakeSavedGiftsForDialog(ExteriaDialog *owner) {
+     if (!owner || ![NSThread isMainThread]) return @[];
+     long long account = VGActiveAccount();
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index e70cdcd..c8b413b 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -81,7 +81,17 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("_heroActions",detail)
+   self.assertIn("LarpFakeOwnTransferSheet",detail)
+   self.assertIn("presentFakeOwnTransfer",detail)
++  self.assertIn("showFakeOwnTransferToDialog",detail)
++  self.assertIn("showFakeOwnTransferToDialog:_dialog fromViewController:self",C)
++  self.assertIn("ExteriaFakeSellGift",detail)
++  self.assertIn("sellLocalGift",detail)
++  self.assertIn("_mine = mine && !gift.customImageName;",detail)
++  self.assertIn("BOOL gramsOK = gift.gramPrice > 0",detail)
++  self.assertIn("ExteriaFakeGiftsDidChangeNotification",read("app/features/settings/exteria_visual_gram.m"))
++  self.assertIn("fakeGiftsChanged:",read("app/features/chats/exteria_chat_controller.m"))
+   wallet=read("app/features/profile/exteria_profile_details.m")
++  self.assertIn("LarpWalletQrGlyph",wallet)
++  self.assertIn("[_card addSubview:image];",wallet)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")

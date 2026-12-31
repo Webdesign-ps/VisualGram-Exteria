@@ -1,0 +1,255 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index e04ff73..4aec507 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -419,20 +419,13 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat cap=LARP_MARKET_RIBBON_OVERHANG, w=size.width-cap;
+     CGFloat reach=larp_market_ribbon_reach(w), belt=larp_market_ribbon_belt(reach), x=w-reach;
+     if(w<=0||belt<4) return;
+-    /* frosted glass slab in this gift's own hue: lighter than the tile so it
+-       never melts into the backdrop, translucent over the live blur material
+-       below the ink so it reads volumetric, with no bevel or edge lines */
++    /* one solid slab in this gift's own hue, a touch lighter than its
++       backdrop so it never melts into the tile; no blur wash, no bevel */
+     UIBezierPath *face=ExteriaRaisedRibbonFace(size);
+     if (!face) return;
+-    BOOL glass = _ribbonMaterial && !_ribbonMaterial.hidden;
+     CGFloat fill[4];
+-    if (glass) {
+-        ExteriaBlend([self ribbonBaseColor],0xffffff,0.28,fill);
+-        CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42);
+-    } else {
+-        ExteriaBlend([self ribbonBaseColor],0xffffff,0.16,fill);
+-        CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1);
+-    }
++    ExteriaBlend([self ribbonBaseColor],0xffffff,0.08,fill);
++    CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1);
+     CGContextAddPath(ctx,face.CGPath); CGContextFillPath(ctx);
+     CGContextSaveGState(ctx);
+     CGFloat centerX=(2*x+belt+2*size.width)/4, centerY=(2*reach-belt)/4;
+@@ -458,7 +451,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat w = size.width, reach = MIN(76,w*0.52), thick=MIN(30,reach*0.40);
+     CGFloat c0 = w - reach, c1 = c0 + thick;
+     CGFloat shade[4];
+-    ExteriaBlend([self ribbonBaseColor], 0xffffff, 0.18, shade);
++    ExteriaBlend([self ribbonBaseColor], 0xffffff, 0.08, shade);
+     CGContextSaveGState(context);
+     UIBezierPath *band = [UIBezierPath bezierPath];
+     [band moveToPoint:CGPointMake(c0,0)];
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index a9035f0..8a88389 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -505,6 +505,12 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _ownedFilter = NSNotFound;
+     _chosen = [[NSMutableDictionary alloc] init];
+     self.screenTitle = NSLocalizedString(@"gifts.catalog", nil);
++    if (_dialog && _dialog.saved) {
++        /* buying for yourself: an X close and the Buy a Gift title, like the
++           reference self catalog, instead of a back chevron */
++        self.showsCloseButton = YES;
++        self.screenTitle = ExteriaLarpText(@"Buy a Gift", @"Придбайте подарунок");
++    }
+     return self;
+ }
+ 
+@@ -754,8 +760,16 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     CGFloat giftY = giftHeading && giftHeading.frame.size.height > 0 ? CGRectGetMinY(giftHeading.frame) : (ExteriaThemeIsApple() ? 417 : 389);
+     CGFloat progress = larp_attachment_title_progress(_attachmentScrollDistance,giftY,offers);
+     _heading.hidden = NO;
+-    _heading.alpha = progress;
+-    _heading.accessibilityElementsHidden = progress < 0.05;
++    if (_dialog && _dialog.saved) {
++        /* the self title stays pinned at the top like the reference,
++           over the dimmed grid instead of fading in only near the hero */
++        _heading.text = ExteriaLarpText(@"Buy a Gift", @"Придбайте подарунок");
++        _heading.alpha = 1;
++        _heading.accessibilityElementsHidden = NO;
++    } else {
++        _heading.alpha = progress;
++        _heading.accessibilityElementsHidden = progress < 0.05;
++    }
+     _countLabel.hidden = YES;
+ }
+ 
+@@ -787,11 +801,16 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     // Match the reference's short translucent band; never shorten the solid
+     // accessibility surface that protects every pinned control.
+     CGFloat chromeHeight = opaque ? MAX(1,first-safeTop) : larp_attachment_chrome_height(first,safeTop);
++    if (_dialog && _dialog.saved && ExteriaThemeIsDark()) {
++        /* the self catalog gets the reference's soft dark scrim at the top,
++           a smooth dimming band over the first rows */
++        chromeHeight = MAX(chromeHeight, 96);
++    }
+     _attachmentHeaderChrome.frame = CGRectMake(body.origin.x,safeTop,w,chromeHeight);
+     _attachmentHeaderBlur.frame = _attachmentHeaderChrome.bounds;
+     _attachmentHeaderBlur.hidden = opaque;
+     /* tint with the sheet gray itself so the top band stays gray, not black */
+-    UIColor *tintColor = ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : [UIColor whiteColor];
++    UIColor *tintColor = ExteriaThemeIsDark() ? ((_dialog && _dialog.saved) ? [UIColor blackColor] : ExteriaColorOfRGB(0x1e1e1e)) : [UIColor whiteColor];
+     CGFloat fadeStart = larp_attachment_chrome_fade_start(chromeHeight);
+     CGFloat fadeMid = larp_attachment_chrome_fade_mid(chromeHeight);
+     NSArray *stops = @[@0,@(fadeStart),@(fadeMid),@1];
+@@ -1951,11 +1970,26 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+index];
+         if (!chip || chip.hidden) continue;
+         CGFloat label=ceil([titles[index] sizeWithFont:ExteriaFontSemibold(14)].width);
+-        /* reference chip metrics: content insets 10+10, image padding 4,
+-           the $ glyph wide and the sort chevrons narrow, so all four fit */
+-        CGFloat icon=index==0&&_sortMode==0?20:(index<4?11:0);
+-        CGFloat width=label+icon+24;
++        /* hand-laid chips: 9pt side insets, 4pt icon gap, the $ glyph wide
++           and the sort chevrons narrow, so all four fit the screen */
++        CGFloat icon=index==0&&_sortMode==0?20:(index<4?16:0);
++        CGFloat width=label+icon+(icon?22:18);
+         chip.frame=CGRectMake(x,y,width,LARP_MARKET_FILTER_HEIGHT);
++        UILabel *chipTitle=(UILabel *)[chip viewWithTag:602];
++        UIImageView *chipIcon=(UIImageView *)[chip viewWithTag:601];
++        CGFloat chipHeight=LARP_MARKET_FILTER_HEIGHT;
++        if (index==0) {
++            chipIcon.frame=CGRectMake(9,(chipHeight-icon)/2,icon,icon);
++            chipTitle.frame=CGRectMake(9+icon+4,0,MAX(0,width-9-icon-4-9),chipHeight);
++        } else if (index<4) {
++            chipIcon.frame=CGRectMake(width-9-icon,(chipHeight-16)/2,icon,16);
++            chipTitle.frame=CGRectMake(9,0,MAX(0,width-9-icon-4-9),chipHeight);
++        } else {
++            chipIcon.frame=CGRectZero;
++            chipTitle.frame=CGRectMake(9,0,MAX(0,width-18),chipHeight);
++            chipTitle.textAlignment=NSTextAlignmentCenter;
++        }
++        if (index<4) chipTitle.textAlignment=NSTextAlignmentLeft;
+         x+=width+LARP_MARKET_FILTER_GAP;
+     }
+     _chips.contentSize=CGSizeMake(MAX(_chips.bounds.size.width,x-LARP_MARKET_FILTER_GAP+(ExteriaThemeIsApple()?LARP_MARKET_FILTER_EDGE:8)),_chips.bounds.size.height);
+@@ -1977,10 +2011,24 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+i];
+         if (!chip) {
+             chip=[UIButton buttonWithType:UIButtonTypeCustom];
+-            chip.tag=51+i; chip.titleLabel.font=ExteriaFontSemibold(14); chip.titleLabel.numberOfLines=1;
+-            chip.titleLabel.lineBreakMode=NSLineBreakByClipping;
+-            chip.titleLabel.adjustsFontSizeToFitWidth=YES; chip.titleLabel.minimumScaleFactor=0.76;
+-            chip.contentEdgeInsets=UIEdgeInsetsMake(0,8,0,8);
++            chip.tag=51+i;
++            /* hand-laid title and icon: UIButton's own title/image layout kept
++               overlapping the last letters of the trailing chips */
++            UILabel *chipTitle = [[[UILabel alloc] init] autorelease];
++            chipTitle.tag = 602;
++            chipTitle.font = ExteriaFontSemibold(14);
++            chipTitle.numberOfLines = 1;
++            chipTitle.lineBreakMode = NSLineBreakByClipping;
++            chipTitle.adjustsFontSizeToFitWidth = YES;
++            chipTitle.minimumScaleFactor = 0.76;
++            chipTitle.textColor = ExteriaColorTitle();
++            chipTitle.userInteractionEnabled = NO;
++            [chip addSubview:chipTitle];
++            UIImageView *chipIcon = [[[UIImageView alloc] init] autorelease];
++            chipIcon.tag = 601;
++            chipIcon.contentMode = UIViewContentModeCenter;
++            chipIcon.userInteractionEnabled = NO;
++            [chip addSubview:chipIcon];
+             if (i) [chip addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
+             else if (@available(iOS 14.0,*)) {} else [chip addTarget:self action:@selector(legacyMarketPriceTapped:) forControlEvents:UIControlEventTouchUpInside];
+             [_chips addSubview:chip];
+@@ -1988,6 +2036,11 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         chip.hidden=more&&!(_next.length&&!_attributes.count);
+         NSString *title=i?labels[i]:@[labels[0],ExteriaLarpText(@"Date",@"Дата"),ExteriaLarpText(@"Number",@"Номер")][_sortMode];
+         chip.tintColor=ExteriaColorTitle();
++        chip.accessibilityLabel = title;
++        UILabel *chipTitle = (UILabel *)[chip viewWithTag:602];
++        UIImageView *chipIcon = (UIImageView *)[chip viewWithTag:601];
++        chipTitle.text = title;
++        chipTitle.textColor = ExteriaColorTitle();
+         if (!more) {
+             UIImage *icon=nil;
+             if (i==0&&_sortMode==0) icon=LarpMarketPriceGlyph();
+@@ -1995,20 +2048,10 @@ static void LarpStyleMarketChip(UIButton *chip) {
+                 NSString *symbol=i?@"chevron.up.chevron.down":(_sortMode==1?@"calendar":@"number");
+                 icon=[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:i?12:15 weight:UIImageSymbolWeightMedium]];
+             }
+-            /* classic title/image layout only: UIButtonConfiguration's own
+-               padding kept squeezing the title until its last letter wrapped
+-               under the rest, whatever contentInsets were set */
+-            chip.configuration = nil;
+-            [chip setTitleColor:ExteriaColorTitle() forState:UIControlStateNormal];
+-            [chip setTitle:title forState:UIControlStateNormal];
+-            chip.semanticContentAttribute=i?UISemanticContentAttributeForceRightToLeft:UISemanticContentAttributeForceLeftToRight;
+-            chip.contentEdgeInsets=UIEdgeInsetsMake(0,10,0,10);
+-            chip.imageEdgeInsets=UIEdgeInsetsMake(0,-2,0,2);
+-            chip.titleEdgeInsets=UIEdgeInsetsMake(0,2,0,-2);
+-            [chip setImage:icon forState:UIControlStateNormal];
++            chipIcon.image = icon ? [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : nil;
++            chipIcon.tintColor = ExteriaColorTitle();
+         } else {
+-            [chip setTitleColor:ExteriaColorTitle() forState:UIControlStateNormal];
+-            [chip setTitle:title forState:UIControlStateNormal];
++            chipIcon.image = nil;
+         }
+         if (i>=1&&i<=3) {
+             NSString *attribute=@[@"model",@"backdrop",@"pattern"][i-1];
+diff --git a/tests/python/test_v17_media_source.py b/tests/python/test_v17_media_source.py
+index c8862ef..2c2a25d 100644
+--- a/tests/python/test_v17_media_source.py
++++ b/tests/python/test_v17_media_source.py
+@@ -30,7 +30,7 @@ class V17MediaSource(unittest.TestCase):
+  def test_raised_ribbon_is_scoped(self):
+   self.assertIn('_ribbonView.raised = _listing;',V)
+   raised=R[R.index('@implementation ExteriaGiftRibbonView'):]
+-  for x in ('CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)','ExteriaRaisedRibbonFace(size)'):
++  for x in ('CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)','ExteriaRaisedRibbonFace(size)'):
+    self.assertIn(x,raised)
+   draw=raised.split('- (void)drawRaisedRibbon:',1)[1].split('/* a band across',1)[0]
+   for x in ('CGContextSetShadowWithColor','CGContextDrawLinearGradient','CGContextStrokePath'):
+diff --git a/tests/python/test_v19_market_grid_source.py b/tests/python/test_v19_market_grid_source.py
+index 98378b5..de809bd 100644
+--- a/tests/python/test_v19_market_grid_source.py
++++ b/tests/python/test_v19_market_grid_source.py
+@@ -34,7 +34,7 @@ class V19MarketGrid(unittest.TestCase):
+         for x in ("_gramBadge.hidden = !(_listing && info.gramAmount > 0)","LarpGramDiamond(20)","self.layer.masksToBounds = !_listing",
+                   "LARP_MARKET_RIBBON_OVERHANG","_backdrop.layer.masksToBounds = YES"):
+             self.assertIn(x,self.grid)
+-        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)"):
++        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)"):
+             self.assertIn(x,self.ribbon)
+     def test_full_screen_from_attachment_sheet(self):
+         method=self.catalog.split("- (void)giftGrid:(ExteriaGiftGridView *)grid didSelectIndex:",1)[1]
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 755eb23..2c04b4f 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -97,8 +97,8 @@ class GiftParticles(unittest.TestCase):
+   card=read("app/features/chats/exteria_gift_card.m")
+   self.assertIn("ExteriaGiftSparklePath",card)
+   self.assertIn("_plainGradient",card)
+-  self.assertIn("adjustsFontSizeToFitWidth=YES",C)
+-  self.assertIn("lineBreakMode=NSLineBreakByClipping",C)
++  self.assertIn("adjustsFontSizeToFitWidth = YES",C)
++  self.assertIn("lineBreakMode = NSLineBreakByClipping",C)
+   self.assertIn("larpPremiumArt",C)
+   self.assertIn("image.hidden = YES;",C)
+   self.assertIn("finishSelectionToRecipientChat",C)
+@@ -119,8 +119,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.10, colors)",backdrop)
+   self.assertIn("finishSelectionToSavedMessages",C)
+-  self.assertIn("chip.configuration = nil;",C)
+-  self.assertIn("chip.contentEdgeInsets=UIEdgeInsetsMake(0,10,0,10);",C)
++  self.assertIn("viewWithTag:602",C)
++  self.assertIn("viewWithTag:601",C)
++  self.assertIn("self.showsCloseButton = YES;",C)
++  self.assertIn("chromeHeight = MAX(chromeHeight, 96);",C)
+   chat=read("app/features/chats/exteria_chat_controller.m")
+   self.assertIn("hostWindow addSubview:piece",chat)
+   self.assertNotIn("[self showPreviewBurst];",card)
+diff --git a/tests/python/test_v21_ribbon_material_source.py b/tests/python/test_v21_ribbon_material_source.py
+index e7e7067..6675b6f 100644
+--- a/tests/python/test_v21_ribbon_material_source.py
++++ b/tests/python/test_v21_ribbon_material_source.py
+@@ -12,7 +12,7 @@ class V21Ribbon(unittest.TestCase):
+             self.assertIn(x,self.code)
+     def test_neutral_translucency_and_opaque_fallback(self):
+         # the band is one flat slab now: no bevel gradient, no edge lines
+-        for x in ("CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)","ExteriaBlend([self ribbonBaseColor],0xffffff,0.16,fill)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
++        for x in ("CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)","ExteriaBlend([self ribbonBaseColor],0xffffff,0.08,fill)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
+             self.assertIn(x,self.code)
+         raised=self.code.split("- (void)drawRaisedRibbon:",1)[1].split("/* a band across",1)[0]
+         self.assertNotIn("CGGradientCreateWithColorComponents(rgb,colors,stops,5)",raised)

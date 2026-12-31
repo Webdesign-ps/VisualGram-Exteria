@@ -1,0 +1,76 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index f5fd86f..bc5d8bc 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1379,7 +1379,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         return;
+     }
+     for (ExteriaStarGift *gift in _gifts) {
+-        if (index == 0 && gift.local) continue;
++        if (gift.local) continue;
+         if (index == _collectibles && !(gift.unique || gift.resaleFloor > 0 || gift.upgradeVariants > 0 || gift.limited || gift.upgradeStars > 0)) continue;
+         [visible addObject:gift];
+         ExteriaGiftTileInfo *tile = ExteriaTileForCatalogGift(gift);
+@@ -2004,6 +2004,18 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         else _openingMarket = NO;
+         return;
+     }
++    if (gift.local) {
++        ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:0 fromName:nil date:0 note:nil messageId:0];
++        ExteriaGiftDetailController *detail = [[[ExteriaGiftDetailController alloc] initWithSession:self.session gift:saved mine:YES avatars:self.avatars media:self.media] autorelease];
++        detail.folderDialog = _dialog;
++        ExteriaWeakReference *weak = _menuOwner;
++        detail.changedHandler = ^{
++            ExteriaGiftCatalogController *catalog = weak.target;
++            if (catalog && catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
++        };
++        [detail showInViewController:self];
++        return;
++    }
+     if (gift.unique && !gift.local) {
+         ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:0 fromName:nil date:0 note:nil messageId:0];
+         ExteriaGiftDetailController *detail = [[[ExteriaGiftDetailController alloc] initWithSession:self.session gift:saved mine:NO avatars:self.avatars media:self.media] autorelease];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 77583d8..48a6f08 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -2419,7 +2419,7 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+ }
+ 
+ - (void)presentFakeOwnTransfer {
+-    if (!_recipient) return;
++    if (!_recipient || !self.view.window) return;
+     LarpFakeOwnTransferSheet *sheet = [[LarpFakeOwnTransferSheet alloc] init];
+     sheet.session = self.session;
+     sheet.saved = _saved;
+@@ -2448,7 +2448,7 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+         _recipient = [dialog retain];
+         [self.navigationController popToViewController:self animated:YES];
+         if (_saved.local) {
+-            dispatch_async(dispatch_get_main_queue(), ^{ [self presentFakeOwnTransfer]; });
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self presentFakeOwnTransfer]; });
+             return;
+         }
+         [self confirm:[NSString stringWithFormat:NSLocalizedString(@"gifts.transfer.confirm", nil), dialog.title] tag:ExteriaDetailAlertTransfer
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 6a8f9fe..47bb891 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -73,6 +73,8 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("ExteriaFakeGiftIsSelfPurchase",cell)
+   self.assertIn("addUniqueValueRow",detail)
+   self.assertIn("insets.bottom = self.showsCloseButton",detail)
++  self.assertIn("if (gift.local) continue;",C)
++  self.assertIn("if (!_recipient || !self.view.window) return;",detail)
+   self.assertIn("Purchased Gift",read("app/features/chats/exteria_chat_item.m"))
+   self.assertIn("_heroActions",detail)
+   self.assertIn("LarpFakeOwnTransferSheet",detail)
+@@ -82,7 +84,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")
+   self.assertIn("_moneyBalanceText",settings)
+-  self.assertIn("index == 0 && gift.local",C)
++  self.assertIn("if (gift.local) continue;",C)
+   self.assertIn("refreshPinnedGiftBubbles",profile)
+   self.assertIn("ExteriaFakeUsername",profile)
+   detail=read("app/features/gifts/exteria_gift_detail_controller.m")

@@ -1,0 +1,119 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 0592c0b..9a7ef57 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -4514,6 +4514,7 @@ static int ExteriaCompareMessageOrder(const void *first, const void *second) {
+         for (ExteriaSavedGift *saved in ExteriaFakeChatGiftsForDialog(_dialog)) {
+             if (!saved.gift.localAnonymous) saved.gift.localSender = [_session ownPerson];
+             ExteriaMessage *gift = [ExteriaMessage localGiftMessageWithGift:saved.gift note:saved.note date:saved.date fromId:saved.fromId];
++            [gift setGiftTargetId:_dialog.peerId];
+             if (!gift) continue;
+             while (cursor && [(ExteriaMessage *)sorted[cursor-1] date] >= saved.date) --cursor;
+             [sorted insertObject:gift atIndex:cursor];
+diff --git a/app/features/chats/exteria_chat_item.m b/app/features/chats/exteria_chat_item.m
+index 4718b1c..83a5781 100644
+--- a/app/features/chats/exteria_chat_item.m
++++ b/app/features/chats/exteria_chat_item.m
+@@ -216,7 +216,7 @@ static NSString *ExteriaGiftText(ExteriaMessage *message, NSString *who) {
+ }
+ 
+ /* the two lines over the note of a gift card: who gave it, and what it is */
+-static void ExteriaGiftCardLines(ExteriaMessage *message, NSString *who, NSString **title, NSString **subtitle) {
++static void ExteriaGiftCardLines(ExteriaMessage *message, NSString *who, NSString *recipientName, NSString **title, NSString **subtitle) {
+     ExteriaStarGift *gift = message.gift;
+     NSInteger months = LarpPremiumPreviewMonths(gift);
+     if (months) {
+@@ -232,7 +232,8 @@ static void ExteriaGiftCardLines(ExteriaMessage *message, NSString *who, NSStrin
+             return;
+         }
+         if (message.outgoing) {
+-            *title = ExteriaLarpText(@"Gift for", @"Подарунок для");
++            *title = recipientName.length ? [NSString stringWithFormat:ExteriaLarpText(@"Gift for %@", @"Подарунок для %@"), recipientName]
++                : ExteriaLarpText(@"Gift for", @"Подарунок для");
+             NSString *fromName = sender.username.length ? [NSString stringWithFormat:@"@%@", sender.username] : sender.name;
+             *subtitle = message.text.length ? @"" : (fromName.length ? [NSString stringWithFormat:ExteriaLarpText(@"From %@", @"Від %@"), fromName] : ExteriaStarsText(gift.stars));
+             return;
+@@ -567,7 +568,9 @@ static NSString *ExteriaAlbumKey(NSArray *messages) {
+         if (message.service - 1 == EXTERIA_SERVICE_GIFT && message.gift) {
+             ExteriaPerson *actor = [people objectForKey:[NSNumber numberWithLongLong:message.fromId]];
+             NSString *who = actor.name.length ? actor.name : NSLocalizedString(@"chat.someone", nil);
+-            ExteriaGiftCardLines(message, who, &pill->_giftTitle, &pill->_giftSubtitle);
++            ExteriaPerson *recipient = [people objectForKey:[NSNumber numberWithLongLong:message.targetId]];
++            NSString *recipientName = recipient.name.length ? recipient.name : nil;
++            ExteriaGiftCardLines(message, who, recipientName, &pill->_giftTitle, &pill->_giftSubtitle);
+             [pill->_giftTitle retain];
+             [pill->_giftSubtitle retain];
+         }
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index ac26da6..15cd63f 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -83,7 +83,7 @@ static NSString *ExteriaGiftNumberRibbon(int32_t number) {
+     CGFloat y = 10;
+     NSInteger months = LarpPremiumPreviewMonths(gift);
+     BOOL premium = months > 0;
+-    CGFloat side = premium ? MAX(0, MIN(inner, floor(width * 0.61))) : 124.0;
++    CGFloat side = premium ? MAX(0, MIN(inner, floor(width * 0.61))) : (gift.unique ? 138.0 : 124.0);
+     if (premium) {
+         title = LarpPremiumPreviewTitle(months);
+         subtitle = ExteriaLarpText(@"Subscription for exclusive Telegram features.",@"Підписка на ексклюзивні можливості Telegram.");
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index a0c8399..b746f6f 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -149,8 +149,10 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGSize size = self.bounds.size;
+     CGPoint center = CGPointMake(size.width * _focus.x, size.height * _focus.y);
+     CGFloat colors[8];
+-    ExteriaBlend(_centerColor, _centerColor, 0, colors);
+-    ExteriaBlend(_edgeColor, _edgeColor, 0, colors + 4);
++    /* a pale backdrop (Roman Silver and friends) still needs the reference
++       center-to-edge falloff instead of one flat wash */
++    ExteriaBlend(_centerColor, 0xffffff, 0.10, colors);
++    ExteriaBlend(_edgeColor, 0x000000, 0.20, colors + 4);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, colors, NULL, 2);
+     CGFloat reach = MAX(MAX(center.x, size.width - center.x), MAX(center.y, size.height - center.y)) * 1.35;
+diff --git a/app/net/exteria_message.h b/app/net/exteria_message.h
+index a9a39be..b6892b3 100644
+--- a/app/net/exteria_message.h
++++ b/app/net/exteria_message.h
+@@ -300,6 +300,8 @@ typedef enum {
+ + (ExteriaMessage *)pendingSticker:(ExteriaMedia *)sticker randomId:(long long)randomId date:(int32_t)date;
+ /* a sent local gift (LarpGram fake layer) shown in the chat as an outgoing gift card */
+ + (ExteriaMessage *)localGiftMessageWithGift:(ExteriaStarGift *)gift note:(NSString *)note date:(int32_t)date fromId:(long long)fromId;
++/* the peer a locally built gift message is addressed to (its card title) */
++- (void)setGiftTargetId:(long long)targetId;
+ 
+ /* zero while sending */
+ @property (nonatomic, assign) int32_t messageId;
+diff --git a/app/net/exteria_message.m b/app/net/exteria_message.m
+index c8d101a..cd3e79b 100644
+--- a/app/net/exteria_message.m
++++ b/app/net/exteria_message.m
+@@ -513,6 +513,10 @@ NSArray *ExteriaTextEntities(NSString *text, const exteria_entity *entities, siz
+     return message;
+ }
+ 
++- (void)setGiftTargetId:(long long)targetId {
++    _targetId = targetId;
++}
++
+ - (void)showAsChannelPost {
+     _outgoing = NO;
+     _post = YES;
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 407b927..6580af1 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -113,6 +113,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("Buy yourself a gift to add to your profile or reserve for later.",C)
+   self.assertIn("purpleSparkle",C)
+   self.assertIn("selfHeader",C)
++  item=read("app/features/chats/exteria_chat_item.m")
++  self.assertIn("Gift for %@",item)
++  self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
++  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.10, colors)",backdrop)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")

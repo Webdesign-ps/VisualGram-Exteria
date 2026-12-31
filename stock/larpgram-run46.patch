@@ -1,0 +1,265 @@
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index ae58206..1d4d03d 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -475,6 +475,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     _backdrop.symbol = nil;
+     _ribbonView.frame = all;
+     _ribbonView.edgeColor = gift.backdropEdge;
++    _ribbonView.centerColor = gift.backdropCenter;
+     _ribbonView.text = themed ? ExteriaGiftNumberRibbon(gift.number) : nil;
+     _ribbonView.hidden = !themed || gift.number <= 0;
+     if (showBackdrop) {
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.h b/app/features/gifts/exteria_gift_backdrop_view.h
+index b654bf6..728bb62 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.h
++++ b/app/features/gifts/exteria_gift_backdrop_view.h
+@@ -35,6 +35,9 @@ typedef enum {
+ 
+ /* the edge color of the backdrop, which the band is a darker shade of */
+ @property (nonatomic, assign) uint32_t edgeColor;
++/* the center color of the backdrop; the band takes its own hue from the
++   center blended toward the edge, so every gift's ribbon is its own color */
++@property (nonatomic, assign) uint32_t centerColor;
+ /* the line on the ribbon, nil for no ribbon */
+ @property (nonatomic, copy) NSString *text;
+ @property (nonatomic, assign) BOOL raised;
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index cca0909..a0c8399 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -260,6 +260,7 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+ @class ExteriaGiftRibbonInk;
+ @interface ExteriaGiftRibbonView () {
+     uint32_t _edgeColor;
++    uint32_t _centerColor;
+     NSString *_text;
+     BOOL _raised;
+     UIView *_ribbonMaterial;
+@@ -302,6 +303,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+ @implementation ExteriaGiftRibbonView
+ 
+ @synthesize edgeColor = _edgeColor;
++@synthesize centerColor = _centerColor;
+ @synthesize text = _text;
+ @synthesize raised = _raised;
+ 
+@@ -325,6 +327,16 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+ }
+ 
+ - (void)setEdgeColor:(uint32_t)color { _edgeColor = color; [self setNeedsDisplay]; [_raisedInk setNeedsDisplay]; }
++- (void)setCenterColor:(uint32_t)color { _centerColor = color; [self setNeedsDisplay]; [_raisedInk setNeedsDisplay]; }
++
++/* the band's own hue: the backdrop center pulled toward its edge, so the
++   ribbon matches this gift's backdrop instead of one shared shade */
++- (uint32_t)ribbonBaseColor {
++    if (!_centerColor) return _edgeColor;
++    CGFloat mixed[4];
++    ExteriaBlend(_centerColor, _edgeColor, 0.35, mixed);
++    return ((uint32_t)(mixed[0] * 255.0 + 0.5) << 16) | ((uint32_t)(mixed[1] * 255.0 + 0.5) << 8) | (uint32_t)(mixed[2] * 255.0 + 0.5);
++}
+ - (void)setRaised:(BOOL)raised {
+     if (_raised != raised) { _raised = raised; [self setNeedsLayout]; [self setNeedsDisplay]; }
+ }
+@@ -391,9 +403,10 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat cap=LARP_MARKET_RIBBON_OVERHANG, w=size.width-cap;
+     CGFloat reach=larp_market_ribbon_reach(w), belt=larp_market_ribbon_belt(reach), x=w-reach;
+     if(w<=0||belt<4) return;
++    uint32_t baseColor = [self ribbonBaseColor];
+     CGFloat a[4],b[4];
+-    ExteriaBlend(_edgeColor,0x000000,0.56,a);
+-    ExteriaBlend(_edgeColor,0x000000,0.34,b);
++    ExteriaBlend(baseColor,0x000000,0.52,a);
++    ExteriaBlend(baseColor,0x000000,0.26,b);
+     CGContextSetRGBFillColor(ctx,a[0],a[1],a[2],1);
+     CGContextBeginPath(ctx);
+     CGContextMoveToPoint(ctx,x-2,cap); CGContextAddLineToPoint(ctx,x+3,0);
+@@ -408,8 +421,8 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     (void)opaque; (void)material;
+     CGContextSaveGState(ctx);
+     CGContextSetShadowWithColor(ctx,CGSizeMake(-0.7,1.3),2,[UIColor colorWithWhite:0 alpha:0.32].CGColor);
+-    /* the serial ribbon is a darker shade of the tile's own backdrop edge,
+-       opaque like in the reference market, not a neutral dark band */
++    /* the serial ribbon is this gift's own backdrop hue, darkened for
++       depth and opaque like in the reference market, not a neutral band */
+     CGContextSetRGBFillColor(ctx,b[0],b[1],b[2],1);
+     CGContextAddPath(ctx,face.CGPath); CGContextFillPath(ctx); CGContextRestoreGState(ctx);
+     CGContextSaveGState(ctx);
+@@ -418,11 +431,11 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     // live blur; tint does not paint a different colored band onto the card.
+     CGFloat colors[20]={0,0,0,0.18, 1,1,1,0.08, 0,0,0,0.04, 0,0,0,0.10, 0,0,0,0.24};
+     {
+-        ExteriaBlend(_edgeColor,0x000000,0.33,colors);
+-        ExteriaBlend(_edgeColor,0xffffff,0.09,colors+4);
+-        ExteriaBlend(_edgeColor,0x000000,0.14,colors+8);
+-        ExteriaBlend(_edgeColor,0x000000,0.22,colors+12);
+-        ExteriaBlend(_edgeColor,0x000000,0.40,colors+16);
++        ExteriaBlend(baseColor,0x000000,0.30,colors);
++        ExteriaBlend(baseColor,0xffffff,0.14,colors+4);
++        ExteriaBlend(baseColor,0x000000,0.10,colors+8);
++        ExteriaBlend(baseColor,0x000000,0.20,colors+12);
++        ExteriaBlend(baseColor,0x000000,0.38,colors+16);
+     }
+     const CGFloat stops[]={0,0.10,0.27,0.86,1};
+     CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+@@ -443,7 +456,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGContextTranslateCTM(ctx,(mid+w)/2+1,cap+(w-mid)/2-1);
+     CGContextRotateCTM(ctx,(CGFloat)M_PI/4);
+     CGFloat width=MAX(1,(reach-belt*0.5)*1.414+4);
+-    UIFont *font=ExteriaFontSemibold(MIN(11.5,reach*0.20));
++    UIFont *font=ExteriaFontSemibold(MIN(12.5,reach*0.22));
+     while(font.pointSize>8 && [_text sizeWithFont:font].width>width) font=ExteriaFontSemibold(font.pointSize-0.5);
+     CGContextSetShadowWithColor(ctx,CGSizeMake(0,0.6),1,[UIColor colorWithWhite:0 alpha:0.48].CGColor);
+     [[UIColor whiteColor] setFill];
+@@ -458,10 +471,10 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGSize size = self.bounds.size;
+     CGContextRef context = UIGraphicsGetCurrentContext();
+     if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:context size:size]; return; }
+-    CGFloat w = size.width, reach = MIN(68,w*0.49), thick=MIN(23,reach*0.34);
++    CGFloat w = size.width, reach = MIN(76,w*0.52), thick=MIN(30,reach*0.40);
+     CGFloat c0 = w - reach, c1 = c0 + thick;
+     CGFloat shade[4];
+-    ExteriaBlend(_edgeColor, 0x000000, 0.28, shade);
++    ExteriaBlend([self ribbonBaseColor], 0x000000, 0.24, shade);
+     CGContextSaveGState(context);
+     UIBezierPath *band = [UIBezierPath bezierPath];
+     [band moveToPoint:CGPointMake(c0,0)];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 0260521..521b476 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -792,13 +792,34 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+ }
+ 
+ - (void)cancelPayment {
+-    _paymentOverlay.hidden = YES;
++    if (_paymentOverlay.hidden) return;
++    [UIView animateWithDuration:.22 delay:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
++        _paymentCard.transform = CGAffineTransformMakeScale(.94, .94);
++        _paymentCard.alpha = 0;
++        _paymentOverlay.alpha = 0;
++    } completion:^(BOOL finished) {
++        (void)finished;
++        _paymentOverlay.hidden = YES;
++        _paymentOverlay.alpha = 1;
++        _paymentCard.alpha = 1;
++        _paymentCard.transform = CGAffineTransformIdentity;
++    }];
+ }
+ 
+ - (void)showPayment {
+     [_input resignFirstResponder];
+-    _paymentOverlay.hidden = NO;
+     [self refreshPayment];
++    /* the payment card springs in over the preview like the reference
++       sheet instead of popping in place */
++    _paymentOverlay.hidden = NO;
++    _paymentOverlay.alpha = 0;
++    _paymentCard.alpha = 0;
++    _paymentCard.transform = CGAffineTransformMakeScale(.9, .9);
++    [UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.82 initialSpringVelocity:.6 options:UIViewAnimationOptionAllowUserInteraction animations:^{
++        _paymentOverlay.alpha = 1;
++        _paymentCard.alpha = 1;
++        _paymentCard.transform = CGAffineTransformIdentity;
++    } completion:nil];
+ }
+ 
+ - (void)buyTapped {
+@@ -1007,7 +1028,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [inputBar addSubview:sendButton];
+     _paymentOverlay = [[UIView alloc] initWithFrame:self.view.bounds];
+     _paymentOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+-    _paymentOverlay.backgroundColor = [UIColor colorWithWhite:0 alpha:.45];
++    _paymentOverlay.backgroundColor = [UIColor colorWithWhite:0 alpha:.32];
+     _paymentOverlay.hidden = YES;
+     [self.view addSubview:_paymentOverlay];
+     UIButton *overlayClose = [UIButton buttonWithType:UIButtonTypeCustom];
+@@ -1033,10 +1054,23 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [pill addSubview:_balancePill];
+     [_paymentOverlay addSubview:pill];
+     _paymentCard = [[UIView alloc] initWithFrame:CGRectMake(24, (h - 400) / 2, w - 48, 400)];
+-    _paymentCard.backgroundColor = [UIColor colorWithWhite:.16 alpha:.96];
++    /* frosted glass tinted by this gift's backdrop, like the reference
++       payment sheet: the preview blurs through the card instead of a
++       flat gray slab */
++    _paymentCard.backgroundColor = [UIColor clearColor];
+     _paymentCard.layer.cornerRadius = 24;
+     _paymentCard.clipsToBounds = YES;
++    _paymentCard.layer.borderWidth = .5;
++    _paymentCard.layer.borderColor = [UIColor colorWithWhite:1 alpha:.14].CGColor;
+     [_paymentOverlay addSubview:_paymentCard];
++    UIBlurEffect *paymentBlur = nil;
++    if (@available(iOS 13.0, *)) paymentBlur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
++    else paymentBlur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
++    UIVisualEffectView *paymentGlass = [[[UIVisualEffectView alloc] initWithEffect:paymentBlur] autorelease];
++    paymentGlass.frame = _paymentCard.bounds;
++    paymentGlass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++    paymentGlass.backgroundColor = [ExteriaGiftRgb(gift.hasBackdropColors ? gift.backdropEdge : gift.backdropCenter) colorWithAlphaComponent:.34];
++    [_paymentCard addSubview:paymentGlass];
+     _starsTab = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+     _starsTab.frame = CGRectMake(16, 14, 112, 32);
+     _starsTab.layer.cornerRadius = 16;
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index c2164d6..bcbe59a 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -382,6 +382,7 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     _ribbonView.hidden = !info.ribbon.length;
+     _ribbonView.text = info.ribbon;
+     _ribbonView.edgeColor = info.backdropEdge;
++    _ribbonView.centerColor = info.backdropCenter;
+     _backdrop.expressive = info.expressive;
+     if (!plain) {
+         _backdrop.centerColor = info.backdropCenter;
+diff --git a/app/features/gifts/exteria_larp_market_geometry.h b/app/features/gifts/exteria_larp_market_geometry.h
+index 0d7ce46..096bf8c 100644
+--- a/app/features/gifts/exteria_larp_market_geometry.h
++++ b/app/features/gifts/exteria_larp_market_geometry.h
+@@ -6,7 +6,7 @@
+ #define LARP_MARKET_FILTER_EDGE 16.0
+ #define LARP_MARKET_FILTER_HEIGHT 38.0
+ #define LARP_MARKET_FILTER_COUNT 4
+-#define LARP_MARKET_RIBBON_OVERHANG 3.0
++#define LARP_MARKET_RIBBON_OVERHANG 6.0
+ static inline double larp_market_min(double a,double b) { return a < b ? a : b; }
+ static inline double larp_market_max(double a,double b) { return a > b ? a : b; }
+ static inline double larp_market_safe_width(double w) { return w > 0 && w < 100000 ? w : 0; }
+@@ -29,6 +29,6 @@ static inline double larp_market_filter_width(double width,unsigned index,double
+     return larp_market_max(minimum,(double)(int)(room*proportions[index]/332.0+0.5));
+ }
+ static inline double larp_market_gram_badge(double side) { return larp_market_min(25,larp_market_max(0,(double)(int)(larp_market_safe_width(side)*0.21))); }
+-static inline double larp_market_ribbon_reach(double side) { return larp_market_min(68,larp_market_max(0,larp_market_safe_width(side)*0.48)); }
+-static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(23,larp_market_max(0,reach*0.40)); }
++static inline double larp_market_ribbon_reach(double side) { return larp_market_min(76,larp_market_max(0,larp_market_safe_width(side)*0.52)); }
++static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(30,larp_market_max(0,reach*0.46)); }
+ #endif
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 1f046ed..624ea38 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -102,6 +102,12 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("finishSelectionToRecipientChat",C)
+   self.assertIn("_burstDone",card)
+   self.assertNotIn("!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed] || _previewBurst",card)
++  backdrop=read("app/features/gifts/exteria_gift_backdrop_view.m")
++  self.assertIn("ribbonBaseColor",backdrop)
++  self.assertIn("_ribbonView.centerColor = info.backdropCenter",read("app/features/gifts/exteria_gift_grid_view.m"))
++  self.assertIn("usingSpringWithDamping:.82",detail)
++  self.assertIn("UIBlurEffectStyleSystemThinMaterialDark",detail)
++  self.assertIn("paymentGlass",detail)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")
+diff --git a/tests/python/test_v21_ribbon_material_source.py b/tests/python/test_v21_ribbon_material_source.py
+index d927a21..fa77357 100644
+--- a/tests/python/test_v21_ribbon_material_source.py
++++ b/tests/python/test_v21_ribbon_material_source.py
+@@ -11,7 +11,7 @@ class V21Ribbon(unittest.TestCase):
+                   "CGPathGetBoundingBox(face.CGPath)","_ribbonMaterial.frame = box","_ribbonMask.path = local","ExteriaRaisedRibbonFace(size)"):
+             self.assertIn(x,self.code)
+     def test_neutral_translucency_and_opaque_fallback(self):
+-        for x in ("CGContextSetRGBFillColor(ctx,b[0],b[1],b[2],1)","0,0,0,0.18, 1,1,1,0.08","ExteriaBlend(_edgeColor,0x000000,0.33,colors)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
++        for x in ("CGContextSetRGBFillColor(ctx,b[0],b[1],b[2],1)","0,0,0,0.18, 1,1,1,0.08","ExteriaBlend(baseColor,0x000000,0.30,colors)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
+             self.assertIn(x,self.code)
+     def test_actual_serial_and_fold_scope_preserved(self):
+         self.assertIn("_ribbonView.raised = _listing",self.grid)

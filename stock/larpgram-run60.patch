@@ -1,0 +1,242 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 3bd5da5..3a1fc93 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -8163,8 +8163,7 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+ - (void)celebrateGift {
+     if (!self.view.window || ExteriaReduceMotionEnabled()) return;
+     /* confetti flies across the whole screen from two poppers hidden behind
+-       the left and right edges at half height — over the chat, never inside
+-       the gift card itself */
++       the left and right edges at half height, over the chat itself */
+     UIWindow *hostWindow = self.view.window;
+     CGFloat width = hostWindow.bounds.size.width, height = hostWindow.bounds.size.height;
+     if (width < 40 || height < 80) return;
+@@ -8180,47 +8179,28 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+             piece.userInteractionEnabled = NO;
+             piece.isAccessibilityElement = NO;
+             piece.center = origin;
++            piece.alpha = 0;
+             [hostWindow addSubview:piece];
+-            CGFloat apexX = origin.x + inward * (width * (0.20 + 0.045 * (i % 5)));
+-            CGFloat apexY = origin.y - height * (0.15 + 0.03 * (i % 6));
+-            CGFloat endX = apexX + inward * width * (0.06 + 0.02 * (i % 4));
+-            CGPoint end = CGPointMake(endX, height + 18);
+-            /* sample the flight parabola into plain position values */
+-            NSMutableArray *points = [NSMutableArray array];
+-            NSInteger steps = 6;
+-            for (NSInteger s = 0; s <= steps; ++s) {
+-                CGFloat t = (CGFloat)s / steps;
+-                CGFloat x = origin.x + (end.x - origin.x) * t;
+-                CGFloat y = origin.y + (end.y - origin.y) * t - sin(M_PI * t) * (origin.y - apexY) * 1.15;
+-                [points addObject:[NSValue valueWithCGPoint:CGPointMake(x, y)]];
+-            }
+-            CFTimeInterval delay = 0.03 * (i % 5);
+-            CFTimeInterval duration = 1.5 + 0.08 * (i % 6);
+-            CAKeyframeAnimation *flight = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+-            flight.values = points;
+-            flight.duration = duration;
+-            flight.beginTime = CACurrentMediaTime() + delay;
+-            flight.fillMode = kCAFillModeBackwards;
+-            CAKeyframeAnimation *spin = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+-            spin.values = @[@0, @(inward * (1.6 + 0.3 * (i % 4))), @(inward * 3.4)];
+-            spin.duration = duration;
+-            spin.beginTime = flight.beginTime;
+-            spin.fillMode = kCAFillModeBackwards;
+-            CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+-            fade.values = @[@0, @1, @1, @0];
+-            fade.keyTimes = @[@0, @0.1, @0.78, @1];
+-            fade.duration = duration;
+-            fade.beginTime = flight.beginTime;
+-            fade.fillMode = kCAFillModeBackwards;
+-            CAAnimationGroup *group = [CAAnimationGroup animation];
+-            group.animations = @[flight, spin, fade];
+-            group.duration = duration + delay;
+-            group.removedOnCompletion = NO;
+-            group.fillMode = kCAFillModeForwards;
+-            [piece.layer addAnimation:group forKey:@"giftConfetti"];
+-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + delay + 0.2) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++            CGPoint apex = CGPointMake(origin.x + inward * (width * (0.20 + 0.045 * (i % 5))), origin.y - height * (0.15 + 0.03 * (i % 6)));
++            CGPoint landing = CGPointMake(apex.x + inward * width * (0.06 + 0.02 * (i % 4)), height + 18);
++            CFTimeInterval phase1 = 0.42 + 0.05 * (i % 4);
++            CFTimeInterval phase2 = 1.05 + 0.07 * (i % 6);
++            CFTimeInterval total = phase1 + phase2;
++            [UIView animateKeyframesWithDuration:total delay:0.03 * (i % 5) options:UIViewAnimationOptionAllowUserInteraction animations:^{
++                [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:phase1 / total animations:^{
++                    piece.center = apex;
++                    piece.alpha = 1;
++                    piece.transform = CGAffineTransformMakeRotation(inward * 1.4);
++                }];
++                [UIView addKeyframeWithRelativeStartTime:phase1 / total relativeDuration:phase2 / total animations:^{
++                    piece.center = landing;
++                    piece.alpha = 0;
++                    piece.transform = CGAffineTransformMakeRotation(inward * 3.6);
++                }];
++            } completion:^(BOOL finished) {
++                (void)finished;
+                 [piece removeFromSuperview];
+-            });
++            }];
+         }
+     }
+ }
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index a323e63..821612e 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -151,8 +151,8 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGFloat colors[8];
+     /* a pale backdrop (Roman Silver and friends) still needs the reference
+        center-to-edge falloff instead of one flat wash */
+-    ExteriaBlend(_centerColor, 0xffffff, 0.10, colors);
+-    ExteriaBlend(_edgeColor, 0x000000, 0.20, colors + 4);
++    ExteriaBlend(_centerColor, 0xffffff, 0.18, colors);
++    ExteriaBlend(_edgeColor, 0x000000, 0.30, colors + 4);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, colors, NULL, 2);
+     CGFloat reach = MAX(MAX(center.x, size.width - center.x), MAX(center.y, size.height - center.y)) * 1.35;
+@@ -160,7 +160,7 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGGradientRelease(gradient);
+     /* liquid-glass sheen over the backdrop: a soft diagonal light from the
+        top-left fading out, so the ground reads frosted instead of flat */
+-    CGFloat sheenColors[8] = {1, 1, 1, 0.20, 1, 1, 1, 0};
++    CGFloat sheenColors[8] = {1, 1, 1, 0.30, 1, 1, 1, 0};
+     CGFloat sheenLocations[2] = {0, 1};
+     CGGradientRef sheen = CGGradientCreateWithColorComponents(space, sheenColors, sheenLocations, 2);
+     if (sheen) {
+@@ -364,7 +364,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     }
+     CGFloat saturation = mx > 0 ? delta / mx : 0;
+     CGFloat value = mx;
+-    saturation = MIN(0.95, saturation * 1.35 + 0.08);
++    saturation = MIN(0.95, saturation * 1.6 + 0.12);
+     value = MIN(1, value * 1.06 + 0.02);
+     CGFloat c = value * saturation, x = c * (1 - fabs(fmod(hue / 60.0, 2) - 1)), m = value - c;
+     CGFloat rr = 0, gg = 0, bb = 0;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 8503b9e..7cb8d00 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1070,7 +1070,25 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+                 if ([top isKindOfClass:[UINavigationController class]]) { top = [(UINavigationController *)top topViewController]; continue; }
+                 break;
+             }
+-            if ([top isKindOfClass:[ExteriaChatController class]]) [(ExteriaChatController *)top celebrateGift];
++            if ([top isKindOfClass:[ExteriaChatController class]] && [(ExteriaChatController *)top showsDialog:owner->_dialog]) {
++                [(ExteriaChatController *)top celebrateGift];
++                return;
++            }
++            /* the catalog was opened from a profile, not over this chat:
++               push the recipient's chat and celebrate there */
++            UINavigationController *nav = top.navigationController;
++            if (!nav) {
++                UIViewController *climb = top;
++                while (climb && ![climb isKindOfClass:[UINavigationController class]]) climb = climb.parentViewController;
++                nav = (UINavigationController *)climb;
++            }
++            if (nav && owner->_dialog) {
++                ExteriaChatController *chat = [[[ExteriaChatController alloc] initWithSession:owner.session dialog:owner->_dialog avatars:owner.avatars media:owner.media stickers:nil] autorelease];
++                [nav pushViewController:chat animated:YES];
++                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++                    if (chat.view.window) [chat celebrateGift];
++                });
++            }
+         });
+     });
+ }
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index fd9df91..88f7f41 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -972,10 +972,12 @@ static NSArray *LarpWalletDecalEntries(NSString *key) {
+         if (![tail[0] isKindOfClass:[NSString class]]) continue;
+         NSInteger slot = [tail[0] integerValue];
+         if (slot < 0 || slot > 3) continue;
+-        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithObjectsAndValues:pair[0], @"id", @(slot), @"slot", nil];
++        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:4];
++        [entry setObject:pair[0] forKey:@"id"];
++        [entry setObject:@(slot) forKey:@"slot"];
+         if (tail.count == 3 && [tail[1] isKindOfClass:[NSString class]] && [tail[2] isKindOfClass:[NSString class]]) {
+             NSInteger px = [tail[1] integerValue], py = [tail[2] integerValue];
+-            if (px >= 0 && px <= 1000 && py >= 0 && py <= 1000) { entry[@"x"] = @(px); entry[@"y"] = @(py); }
++            if (px >= 0 && px <= 1000 && py >= 0 && py <= 1000) { [entry setObject:@(px) forKey:@"x"]; [entry setObject:@(py) forKey:@"y"]; }
+         }
+         [entries addObject:entry];
+     }
+@@ -1127,7 +1129,11 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+ - (void)refreshWalletDecals {
+     if (!_walletDecalViews) return;
+     NSString *key = [self walletDecorationKey];
+-    NSArray *entries = key ? LarpWalletDecalEntries(key) : @[];
++    NSArray *entries = @[];
++    if (key) {
++        @try { entries = LarpWalletDecalEntries(key); }
++        @catch (NSException *exception) { (void)exception; entries = @[]; }
++    }
+     NSDictionary *byId = nil;
+     if (entries.count && [self walletDecorationsAllowed]) {
+         long long account = [self walletDecorationAccount];
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index 825c5a7..6cdfdf7 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -112,13 +112,13 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     CGRect disc = CGRectMake(side * 0.10, side * 0.08, side * 0.80, side * 0.80);
+     CGContextSaveGState(context);
+     CGContextSetShadowWithColor(context, CGSizeMake(0, 3), 6, [UIColor colorWithWhite:0 alpha:0.45].CGColor);
+-    [[UIColor colorWithRed:red * 0.55 green:green * 0.55 blue:blue * 0.55 alpha:0.55] setFill];
++    [[UIColor colorWithRed:red * 0.55 green:green * 0.55 blue:blue * 0.55 alpha:0.72] setFill];
+     CGContextFillEllipseInRect(context, disc);
+     CGContextRestoreGState(context);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.34,
+-                      red, green, blue, 0.20,
+-                      red * 0.65, green * 0.65, blue * 0.65, 0.30};
++    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.58,
++                      red, green, blue, 0.40,
++                      red * 0.65, green * 0.65, blue * 0.65, 0.52};
+     CGFloat at[] = {0, 0.5, 1};
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, body, at, 3);
+     CGContextSaveGState(context);
+@@ -135,8 +135,8 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     CGGradientRelease(gloss);
+     CGGradientRelease(gradient);
+     CGColorSpaceRelease(space);
+-    [[UIColor colorWithWhite:1 alpha:0.42] setStroke];
+-    CGContextSetLineWidth(context, 1);
++    [[UIColor colorWithWhite:1 alpha:0.75] setStroke];
++    CGContextSetLineWidth(context, 1.5);
+     CGContextStrokeEllipseInRect(context, CGRectInset(disc, 0.75, 0.75));
+     CGPoint middle = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
+     CGContextSetRGBFillColor(context, 1, 1, 1, 0.8);
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index efa7586..eb68794 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -117,14 +117,16 @@ class GiftParticles(unittest.TestCase):
+   item=read("app/features/chats/exteria_chat_item.m")
+   self.assertIn("Gift for %@",item)
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+-  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.10, colors)",backdrop)
++  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.18, colors)",backdrop)
++  self.assertIn("animateKeyframesWithDuration:total",read("app/features/chats/exteria_chat_controller.m"))
++  self.assertIn("dictionaryWithCapacity:4",wallet)
+   self.assertIn("finishSelectionToSavedMessages",C)
+   self.assertIn("viewWithTag:602",C)
+   self.assertIn("viewWithTag:601",C)
+   self.assertIn("self.showsCloseButton = YES;",C)
+   self.assertIn("chromeHeight = MAX(chromeHeight, 96);",C)
+   self.assertIn("pricePlus",C)
+-  self.assertIn("saturation = MIN(0.95, saturation * 1.35 + 0.08);",backdrop)
++  self.assertIn("saturation = MIN(0.95, saturation * 1.6 + 0.12);",backdrop)
+   self.assertIn("LARP_MARKET_RIBBON_OVERHANG 10.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
+   self.assertIn("MIN(252, w - 56)",detail)
+   self.assertIn("_previewRibbon",detail)
+@@ -145,7 +147,6 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("ExteriaAppleChromeSurface(_gram, 19)",wallet)
+   self.assertIn("_glassView",read("app/features/profile/exteria_music_pill.m"))
+   self.assertIn("hostWindow addSubview:piece",chat)
+-  self.assertIn("animateKeyframesWithDuration",chat) if False else self.assertIn("flight.values = points",chat)
+   self.assertIn("renderFile",C)
+   self.assertIn("_walletDecalCenters = [centers copy];",wallet)
+   self.assertIn("objectForKey:LarpWalletMultiKey(key)",wallet)

@@ -1,0 +1,198 @@
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index 1d4d03d..ac26da6 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -23,7 +23,7 @@ static UIColor *ExteriaGiftCardInk(ExteriaStarGift *gift) {
+ /* the premium box hues, frosted behind the glass instead of a flat gray card */
+ static uint32_t ExteriaPremiumBackdropColor(NSInteger months, BOOL center) {
+     CGFloat hue = months == 3 ? 0.34 : months == 6 ? 0.56 : 0.97;
+-    UIColor *color = [UIColor colorWithHue:hue saturation:center ? 0.72 : 0.88 brightness:center ? 0.52 : 0.34 alpha:1];
++    UIColor *color = [UIColor colorWithHue:hue saturation:center ? 0.82 : 0.98 brightness:center ? 0.52 : 0.34 alpha:1];
+     CGFloat r = 0, g = 0, b = 0, a = 0;
+     if (![color getRed:&r green:&g blue:&b alpha:&a]) return 0;
+     return ((uint32_t)(r * 255.0 + 0.5) << 16) | ((uint32_t)(g * 255.0 + 0.5) << 8) | (uint32_t)(b * 255.0 + 0.5);
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 0119d8e..19b0202 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -191,7 +191,7 @@ enum { LarpOwnedGiftPageCap = 64 };
+ 
+ static UIColor *LarpPremiumHueColor(NSInteger months, CGFloat alpha) {
+     CGFloat hue = months == 3 ? 0.34 : months == 6 ? 0.56 : 0.97;
+-    return [UIColor colorWithHue:hue saturation:0.85 brightness:0.95 alpha:alpha];
++    return [UIColor colorWithHue:hue saturation:0.98 brightness:0.95 alpha:alpha];
+ }
+ 
+ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+@@ -282,11 +282,43 @@ static NSAttributedString *LarpCurrency(NSString *text, BOOL grams) {
+     _fieldLayer.masksToBounds = YES;
+     [self.layer addSublayer:_fieldLayer];
+     UIImage *miniStar = ExteriaStarsGlyph(18), *glint = ExteriaGoldGlintImage(18);
++    /* the reference field also carries violet and blue sparkles between
++       the gold ones, at full saturation */
++    UIImage *purpleSparkle = nil, *blueSparkle = nil;
++    {
++        CGFloat side = 18;
++        UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side), NO, 0);
++        CGContextRef sparkCtx = UIGraphicsGetCurrentContext();
++        CGFloat cx = side / 2, cy = side / 2, r = side / 2 - 1;
++        CGContextMoveToPoint(sparkCtx, cx, cy - r);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx + r * .18, cy - r * .18, cx + r, cy);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx + r * .18, cy + r * .18, cx, cy + r);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx - r * .18, cy + r * .18, cx - r, cy);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx - r * .18, cy - r * .18, cx, cy - r);
++        CGContextClosePath(sparkCtx);
++        [[UIColor colorWithRed:.66 green:.42 blue:1 alpha:1] setFill];
++        CGContextFillPath(sparkCtx);
++        purpleSparkle = UIGraphicsGetImageFromCurrentImageContext();
++        UIGraphicsEndImageContext();
++        UIGraphicsBeginImageContextWithOptions(CGSizeMake(side,side), NO, 0);
++        sparkCtx = UIGraphicsGetCurrentContext();
++        CGContextMoveToPoint(sparkCtx, cx, cy - r);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx + r * .18, cy - r * .18, cx + r, cy);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx + r * .18, cy + r * .18, cx, cy + r);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx - r * .18, cy + r * .18, cx - r, cy);
++        CGContextAddQuadCurveToPoint(sparkCtx, cx - r * .18, cy - r * .18, cx, cy - r);
++        CGContextClosePath(sparkCtx);
++        [[UIColor colorWithRed:.28 green:.62 blue:1 alpha:1] setFill];
++        CGContextFillPath(sparkCtx);
++        blueSparkle = UIGraphicsGetImageFromCurrentImageContext();
++        UIGraphicsEndImageContext();
++    }
+     CGFloat cx = CGRectGetMidX(_avatarFrame), cy = CGRectGetMidY(_avatarFrame), radius = CGRectGetWidth(_avatarFrame)*.5;
+     for (unsigned i=0;i<count;i++) {
+         larp_gift_particle spec = larp_gift_particle_spec(i,size.width,size.height,cx,cy,radius);
+         CALayer *sprite = [CALayer layer];
+-        sprite.contents = (id)(spec.star ? miniStar.CGImage : glint.CGImage);
++        UIImage *particleImage = spec.star ? miniStar : (i % 4 == 2 && purpleSparkle ? purpleSparkle : i % 4 == 3 && blueSparkle ? blueSparkle : glint);
++        sprite.contents = (id)particleImage.CGImage;
+         sprite.contentsScale = ExteriaScreenScale();
+         CGFloat side = spec.size * 1.05;
+         sprite.bounds = CGRectMake(0,0,side,side);
+@@ -335,11 +367,14 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     LarpRecipientParticleField *field = [self particleField];
+     field.frame = CGRectMake(0,0,w,MIN(174 + shift,self.bounds.size.height));
+     [field setAvatarFrame:[self viewWithTag:91].frame];
++    /* the self header has no premium boxes: Buy a Gift title, two stacked
++       paragraphs and the filter row pinned to this shorter header's bottom */
++    BOOL selfHeader = [self viewWithTag:3] == nil;
+     [self viewWithTag:92].frame = CGRectMake(12, 82 + shift, w-24, 34);
+-    [self viewWithTag:93].frame = CGRectMake(20, 119 + shift, w-40, 49);
++    [self viewWithTag:93].frame = CGRectMake(20, 119 + shift, w-40, selfHeader ? 92 : 49);
+     [self viewWithTag:94].frame = CGRectMake(8, 389 + shift, w-16, 34);
+     [self viewWithTag:96].frame = CGRectMake(24, 425 + shift, w-48, 40);
+-    [self viewWithTag:95].frame = CGRectMake(0,470 + shift,w,44);
++    [self viewWithTag:95].frame = CGRectMake(0, selfHeader ? MAX(0,self.bounds.size.height - 44) : 470 + shift, w, 44);
+     for (NSInteger i=0; i<3; i++) {
+         UIView *box = [self viewWithTag:i==2 ? 12 : 3*(i+1)];
+         box.frame = CGRectMake(16+i*(col+10), 174 + shift, col, 197);
+@@ -738,7 +773,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     if (filtersAboveGrid) {
+         _filters.frame = CGRectMake(body.origin.x,body.origin.y,w,LARP_ATTACHMENT_FILTER_ROW);
+     }
+-    if (_offers) _offers.frame = CGRectMake(0,0,w,LarpOffersHeight());
++    if (_offers) _offers.frame = CGRectMake(0,0,w,_dialog && _dialog.saved ? 308 : LarpOffersHeight());
+     // The table scrolls underneath the fixed X, balance and heading, and the
+     // real material footer. Insets keep the first and last rows reachable.
+     [_grid setFrame:CGRectMake(body.origin.x,safeTop,w,MAX(0,bottom-safeTop)) topInset:inset];
+@@ -852,7 +887,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _retry.frame = CGRectMake(CGRectGetMidX(body) - 70, CGRectGetMidY(body) + 24, 140, 40);
+     _balance.frame = CGRectInset(_amount.superview.frame,5,6);
+     _walletMenu.frame = _amount.superview.frame;
+-    if (_offers) _offers.frame = CGRectMake(0,0,w,LarpOffersHeight());
++    if (_offers) _offers.frame = CGRectMake(0,0,w,_dialog && _dialog.saved ? 308 : LarpOffersHeight());
+     if (_offers && _grid.headerView == _offers) {
+         _countLabel.hidden = YES;
+         _heading.hidden = YES;
+@@ -1064,7 +1099,45 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+ }
+ 
+ - (void)loadBalance {
+-    if (!_collectionId && LarpPremiumEnabled(self.session) && !_offers) {
++    /* buying for yourself opens the Buy a Gift header — avatar in the star
++       field, two short texts, no premium offers — exactly like the
++       reference client; the premium offers belong to gifting to others */
++    if (!_collectionId && LarpPremiumEnabled(self.session) && !_offers && _dialog && _dialog.saved) {
++        _offers = [[LarpOffersView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,308)];
++        ExteriaAvatarView *avatar = [[[ExteriaAvatarView alloc] init] autorelease];
++        avatar.tag = 91;
++        avatar.circular = YES;
++        avatar.seed = (NSUInteger)_dialog.peerId;
++        avatar.initials = _dialog.initials;
++        [avatar setPhoto:_dialog.photo cache:self.avatars];
++        LarpRecipientParticleField *field = [[[LarpRecipientParticleField alloc] initWithFrame:CGRectZero] autorelease];
++        field.tag = 199;
++        [_offers addSubview:field];
++        [_offers addSubview:avatar];
++        UILabel *title = [[[UILabel alloc] init] autorelease];
++        title.tag = 92;
++        title.text = ExteriaLarpText(@"Buy a Gift", @"Купити подарунок");
++        title.font = ExteriaFontSemibold(25);
++        title.textColor = ExteriaColorTitle();
++        title.textAlignment = NSTextAlignmentCenter;
++        [_offers addSubview:title];
++        UILabel *subtitle = [[[UILabel alloc] init] autorelease];
++        subtitle.tag = 93;
++        subtitle.numberOfLines = 0;
++        subtitle.textAlignment = NSTextAlignmentCenter;
++        subtitle.font = ExteriaFontRegular(15);
++        subtitle.textColor = ExteriaColorSecondary();
++        subtitle.text = [NSString stringWithFormat:@"%@\n\n%@",
++            ExteriaLarpText(@"Buy yourself a gift to add to your profile or reserve for later.", @"Купіть собі подарунок, щоб додати його до профілю або залишити на потім."),
++            ExteriaLarpText(@"Limited-edition gifts upgraded to collectibles can be gifted to others.", @"Подарунки обмеженої серії, покращені до колекційних, можна дарувати іншим.")];
++        [_offers addSubview:subtitle];
++        if (!_filters || (_filters.selectedIndex != _collectibles && _filters.selectedIndex != _ownedFilter)) {
++            _grid.headerView = _offers;
++            if (_filters) [_offers addSubview:_filters];
++        }
++        [self.view setNeedsLayout];
++    }
++    if (!_collectionId && LarpPremiumEnabled(self.session) && !_offers && !(_dialog && _dialog.saved)) {
+         _offers = [[LarpOffersView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,LarpOffersHeight())];
+         ExteriaAvatarView *avatar = [[[ExteriaAvatarView alloc] init] autorelease];
+         avatar.tag = 91;
+@@ -1367,7 +1440,8 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+     [_filters release];
+     NSMutableArray *titles = [NSMutableArray arrayWithObject:ExteriaLarpText(@"All Gifts",@"Усі подарунки")];
+     _ownedFilter = NSNotFound;
+-    if (ExteriaFakeGiftsEnabled(self.session) || (_ownedGifts.count && _ownedAccount == [self ownedTransferAccount])) {
++    /* the reference self catalog has only All Gifts and Collectibles */
++    if (!(_dialog && _dialog.saved) && (ExteriaFakeGiftsEnabled(self.session) || (_ownedGifts.count && _ownedAccount == [self ownedTransferAccount]))) {
+         _ownedFilter = (NSInteger)titles.count;
+         [titles addObject:NSLocalizedString(@"gifts.catalog.mine", nil)];
+     }
+diff --git a/app/features/gifts/exteria_larp_gift_particles.h b/app/features/gifts/exteria_larp_gift_particles.h
+index c392e64..5e179d5 100644
+--- a/app/features/gifts/exteria_larp_gift_particles.h
++++ b/app/features/gifts/exteria_larp_gift_particles.h
+@@ -23,13 +23,13 @@ static inline double larp_gift_random(unsigned index, unsigned salt) {
+ }
+ static inline unsigned larp_gift_particle_count(double width, double height) {
+     if (width < 100 || height < 52 || !isfinite(width) || !isfinite(height)) return 0;
+-    return (unsigned)larp_gift_clamp(ceil(width / 2.9), 96, 128);
++    return (unsigned)larp_gift_clamp(ceil(width / 2.1), 150, 196);
+ }
+ static inline larp_gift_particle larp_gift_particle_spec(unsigned index, double width, double height,
+                                                         double cx, double cy, double avatarRadius) {
+     larp_gift_particle p = {0};
+     p.star = index % 4 == 0;
+-    p.size = p.star ? 7.5 + larp_gift_random(index, 1) * 9.5 : 3.5 + larp_gift_random(index, 1) * 7.0;
++    p.size = p.star ? 9.0 + larp_gift_random(index, 1) * 12.0 : 4.5 + larp_gift_random(index, 1) * 9.0;
+     p.life = 3.8 + larp_gift_random(index, 2) * 2.6;
+     p.phase = larp_gift_random(index, 3);
+     p.opacity = .5 + larp_gift_random(index, 4) * .5;
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index ae36b62..407b927 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -109,6 +109,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("usingSpringWithDamping:.82",detail)
+   self.assertIn("UIBlurEffectStyleSystemThinMaterialDark",detail)
+   self.assertIn("paymentGlass",detail)
++  self.assertIn("Buy a Gift",C)
++  self.assertIn("Buy yourself a gift to add to your profile or reserve for later.",C)
++  self.assertIn("purpleSparkle",C)
++  self.assertIn("selfHeader",C)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")

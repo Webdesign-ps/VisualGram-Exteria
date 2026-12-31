@@ -1,0 +1,63 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index d84045b..8503b9e 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1602,7 +1602,8 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             tile.title = nil;
+             tile.caption = nil;
+             tile.starsAmount = gift.resaleFloor;
+-            tile.pricePlus = gift.soldOut == NO;
++            /* a resale floor is a "from" price: 612+ */
++            tile.pricePlus = YES;
+             tile.ribbon = ExteriaLarpText(@"Resale",@"Продаж");
+             tile.backdropEdge = 0x4cce56;
+             tile.dimmed = NO;
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index f14db84..fd9df91 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -953,6 +953,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ static NSString *LarpWalletMultiKey(NSString *key) { return [key stringByAppendingString:@".multi"]; }
+ 
+ static NSArray *LarpWalletDecalEntries(NSString *key) {
++    @try {
+     /* a value written by an older build may not be a string at all; sending
+        string methods to it crashed the own wallet card on open */
+     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LarpWalletMultiKey(key)];
+@@ -979,6 +980,11 @@ static NSArray *LarpWalletDecalEntries(NSString *key) {
+         [entries addObject:entry];
+     }
+     return entries;
++    } @catch (NSException *exception) {
++        (void)exception;
++        [[NSUserDefaults standardUserDefaults] removeObjectForKey:LarpWalletMultiKey(key)];
++        return @[];
++    }
+ }
+ 
+ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index fd9d09d..825c5a7 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -10,8 +10,8 @@
+ #import "exteria_star_gift.h"
+ 
+ #define SLOT_COUNT 6
+-#define GIFT_SIDE 34.0
+-#define GLOW_SIDE 66.0
++#define GIFT_SIDE 54.0
++#define GLOW_SIDE 98.0
+ 
+ /* offsets from the center of the photo, left side first, for a photo of 96 points */
+ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+@@ -230,7 +230,8 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     }
+     CGFloat pixels = GIFT_SIDE * ExteriaScreenScale();
+     UIImage *ready = [_media cachedImageForFile:file maxSide:pixels];
+-    BOOL glows = gift.hasBackdropColors || medallion;
++    /* the glass bubble is always there, backdrop tint or not */
++    BOOL glows = YES;
+     if (ready) {
+         _pictures[slot].image = ready;
+         _glows[slot].hidden = !glows;

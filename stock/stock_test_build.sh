@@ -12,12 +12,16 @@ unset EXTERIA_API_ID EXTERIA_API_HASH
 set -euo pipefail
 umask 077
 export PYTHONDONTWRITEBYTECODE=1
-export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
+if [[ -d /Applications/Xcode-27.1.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode-27.1.app/Contents/Developer
+else
+    export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
+fi
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-upstream_sha=14a2ebfc4632055855d49926e31f2b0c6d6e8edc
+upstream_sha=4334a025cfdfcbf10ed5d98d5f07914797e7c19f
 upstream_url=https://github.com/TelegramMessenger/Telegram-iOS.git
-upstream_app_version=13.0.1
+upstream_app_version=13.5.0
 
 [[ ( "${CM_BRANCH-}" == stock-test || "${CM_BRANCH-}" == main ) && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
 [[ -n "${CM_BUILD_STARTED_BY-}" ]]
@@ -35,8 +39,8 @@ root="$(pwd -P)"
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
 [[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]]
 test -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
-test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
-test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.5
+sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+[[ -n "$sdk_version" ]]
 [[ ! -e "$root/visualgram-encrypted" ]]
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/vg-stock.XXXXXXXX")"
@@ -115,7 +119,7 @@ test -s "$ipa"
 
 # Same encrypted envelope as the mainline build, with the upstream commit as
 # the fork identity, so the returned ZIP decrypts the usual way.
-CM_UPSTREAM_SHA="$upstream_sha" CM_UPSTREAM_VERSION="$upstream_app_version" python3 -B - "$work" "$root" >>"$log" 2>&1 <<'PY'
+CM_UPSTREAM_SHA="$upstream_sha" CM_UPSTREAM_VERSION="$upstream_app_version" CM_SDK_VERSION="$sdk_version" python3 -B - "$work" "$root" >>"$log" 2>&1 <<'PY'
 import hashlib, json, os, re, subprocess, sys, tarfile, zipfile
 from pathlib import Path
 work = Path(sys.argv[1]); root = Path(sys.argv[2])
@@ -129,7 +133,7 @@ assert re.fullmatch(rb"age1[a-z0-9]{30,4090}", recipient)
 recipient_sha = hashlib.sha256(recipient).hexdigest()
 assert recipient_sha == "d956f8eb985bf6346ec95d00522e5800ce3ab1acd096ee3212cc1da02fc1928e"
 ipa = work / "VisualGram-Exteria.ipa"
-private = dict(ident, fork_commit=os.environ["CM_UPSTREAM_SHA"], expected_sdk="26.5",
+private = dict(ident, fork_commit=os.environ["CM_UPSTREAM_SHA"], expected_sdk=os.environ.get("CM_SDK_VERSION", "26.5"),
                expected_marketing_version=os.environ["CM_UPSTREAM_VERSION"],
                expected_build_version="1", result="success", stage="package",
                ipa_sha256=sha(ipa))

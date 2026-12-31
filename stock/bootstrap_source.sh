@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V62 deltas.
+# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V63 deltas.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
@@ -188,8 +188,11 @@ assert hashlib.sha256((s/"larpgram-run61.patch").read_bytes()).hexdigest()==lock
 assert lock["run61_source_tree"]=="b6332f01c4dee339a02a940ff473e72397e6cea2"
 assert lock["run61_fork_commit"]=="cd10b21479457f9b88a3f52999893aa47d6c8ed9"
 assert hashlib.sha256((s/"larpgram-run62.patch").read_bytes()).hexdigest()==lock["run62_patch_sha256"]
-assert lock["run62_source_tree"]==lock["source_tree"]
-assert lock["run62_fork_commit"]==lock["fork_commit"]
+assert lock["run62_source_tree"]=="1ee0cc775d65631d17598752fb083e17a3eaf274"
+assert lock["run62_fork_commit"]=="63b1720a2a370a719fade502987b8ce1d4e0e13f"
+assert hashlib.sha256((s/"larpgram-run63.patch").read_bytes()).hexdigest()==lock["run63_patch_sha256"]
+assert lock["run63_source_tree"]==lock["source_tree"]
+assert lock["run63_fork_commit"]==lock["fork_commit"]
 print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
@@ -550,9 +553,15 @@ v61_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.
 test "$v61_commit" = cd10b21479457f9b88a3f52999893aa47d6c8ed9
 git -C "$dest" apply --index --check "$base/larpgram-run62.patch"
 git -C "$dest" apply --index "$base/larpgram-run62.patch"
+v62_tree="$(git -C "$dest" write-tree)"
+test "$v62_tree" = 1ee0cc775d65631d17598752fb083e17a3eaf274
+v62_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$v62_tree" -p "$upstream")"
+test "$v62_commit" = 63b1720a2a370a719fade502987b8ce1d4e0e13f
+git -C "$dest" apply --index --check "$base/larpgram-run63.patch"
+git -C "$dest" apply --index "$base/larpgram-run63.patch"
 test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
 git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 $v14_commit, V15 $v15_commit, V16 $v16_commit, V17 $v17_commit, V18 $v18_commit, V19 $v19_commit, V20 $v20_commit, V21 $v21_commit, V22 $v22_commit, V23 $v23_commit, V24 $v24_commit, V25 $v25_commit, V26 $v26_commit, V27 $v27_commit, V28 $v28_commit, V29 $v29_commit, V30 $v30_commit, V31 $v31_commit, V32 $v32_commit, V33 $v33_commit, V34 $v34_commit, V35 $v35_commit, V36 $v36_commit, V37 $v37_commit, V38 $v38_commit, V39 $v39_commit, V40 $v40_commit, V41 $v41_commit, V42 $v42_commit, V43 $v43_commit, V44 $v44_commit, V45 $v45_commit, V46 $v46_commit, V47 $v47_commit, V48 $v48_commit, V49 $v49_commit, V50 $v50_commit, V51 $v51_commit, V52 $v52_commit, V53 $v53_commit, V54 $v54_commit, V55 $v55_commit, V56 $v56_commit, V57 $v57_commit, V58 $v58_commit, V59 $v59_commit, V60 $v60_commit, V61 $v61_commit, V62 fork source $actual"
+echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 $v14_commit, V15 $v15_commit, V16 $v16_commit, V17 $v17_commit, V18 $v18_commit, V19 $v19_commit, V20 $v20_commit, V21 $v21_commit, V22 $v22_commit, V23 $v23_commit, V24 $v24_commit, V25 $v25_commit, V26 $v26_commit, V27 $v27_commit, V28 $v28_commit, V29 $v29_commit, V30 $v30_commit, V31 $v31_commit, V32 $v32_commit, V33 $v33_commit, V34 $v34_commit, V35 $v35_commit, V36 $v36_commit, V37 $v37_commit, V38 $v38_commit, V39 $v39_commit, V40 $v40_commit, V41 $v41_commit, V42 $v42_commit, V43 $v43_commit, V44 $v44_commit, V45 $v45_commit, V46 $v46_commit, V47 $v47_commit, V48 $v48_commit, V49 $v49_commit, V50 $v50_commit, V51 $v51_commit, V52 $v52_commit, V53 $v53_commit, V54 $v54_commit, V55 $v55_commit, V56 $v56_commit, V57 $v57_commit, V58 $v58_commit, V59 $v59_commit, V60 $v60_commit, V61 $v61_commit, V62 $v62_commit, V63 fork source $actual"

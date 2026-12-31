@@ -1,0 +1,325 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index f97a68a..6fdbc56 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -151,8 +151,8 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGFloat colors[8];
+     /* a pale backdrop (Roman Silver and friends) still needs the reference
+        center-to-edge falloff instead of one flat wash */
+-    ExteriaBlend(_centerColor, 0xffffff, 0.22, colors);
+-    ExteriaBlend(_edgeColor, 0x000000, 0.34, colors + 4);
++    ExteriaBlend(_centerColor, 0xffffff, 0.15, colors);
++    ExteriaBlend(_edgeColor, 0x000000, 0.40, colors + 4);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, colors, NULL, 2);
+     CGFloat reach = MAX(MAX(center.x, size.width - center.x), MAX(center.y, size.height - center.y)) * 1.35;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 64aa120..082348f 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -928,17 +928,21 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+             _marketHeaderShade = [[UIView alloc] init];
+             _marketHeaderShade.userInteractionEnabled = NO;
+             _marketHeaderFade = [CAGradientLayer layer];
+-            _marketHeaderFade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0.55].CGColor,
+-                (id)[UIColor colorWithWhite:0 alpha:0.28].CGColor,
++            _marketHeaderFade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0.75].CGColor,
++                (id)[UIColor colorWithWhite:0 alpha:0.48].CGColor,
+                 (id)[UIColor colorWithWhite:0 alpha:0].CGColor];
+             _marketHeaderFade.locations = @[@0,@0.55,@1];
+             [_marketHeaderShade.layer addSublayer:_marketHeaderFade];
+             [self.view addSubview:_marketHeaderShade];
+         }
+-        _marketHeaderShade.frame = CGRectMake(body.origin.x,MAX(0,body.origin.y-52),w,130);
++        _marketHeaderShade.frame = CGRectMake(body.origin.x,MAX(0,body.origin.y-52),w,190);
+         [CATransaction begin]; [CATransaction setDisableActions:YES];
+         _marketHeaderFade.frame = _marketHeaderShade.bounds;
+         [CATransaction commit];
++        /* over the scrolling tiles, under the pinned chrome */
++        [self.view bringSubviewToFront:_marketHeaderShade];
++        [self.view bringSubviewToFront:_heading];
++        [self.view bringSubviewToFront:_balance];
+     }
+     if (_offers && _grid.headerView == _offers) {
+         _countLabel.hidden = YES;
+@@ -1526,9 +1530,9 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             NSString *caption = ([language hasPrefix:@"uk"] || [language hasPrefix:@"ru"]) ? @"Баланс" : @"Balance";
+             long long shown = [self displayStars];
+             NSString *number = shown < 0 ? @"—" : ([NSNumberFormatter localizedStringFromNumber:@(shown) numberStyle:NSNumberFormatterDecimalStyle] ?: [NSString stringWithFormat:@"%lld", shown]);
+-            UIFont *captionFont = ExteriaFontSemibold(11);
+-            UIFont *amountFont = ExteriaFontSemibold(15);
+-            UIImage *star = ExteriaStarsGlyph(16);
++            UIFont *captionFont = ExteriaFontSemibold(13);
++            UIFont *amountFont = ExteriaFontSemibold(17);
++            UIImage *star = ExteriaStarsGlyph(18);
+             CGFloat captionW = ceil([caption sizeWithFont:captionFont].width);
+             CGFloat amountW = ceil([number sizeWithFont:amountFont].width);
+             CGFloat starW = star ? ceil(star.size.width) : 0;
+@@ -1538,7 +1542,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             UIGraphicsBeginImageContextWithOptions(CGSizeMake(imageW, imageH), NO, 0);
+             [ExteriaColorSecondary() set];
+             [caption drawAtPoint:CGPointMake(imageW - captionW, 0) withFont:captionFont];
+-            if (star) [star drawInRect:CGRectMake(imageW - line2W, captionFont.lineHeight + 1, starW, 16)];
++            if (star) [star drawInRect:CGRectMake(imageW - line2W, captionFont.lineHeight + 1, starW, 18)];
+             [ExteriaColorTitle() set];
+             [number drawAtPoint:CGPointMake(imageW - amountW, captionFont.lineHeight) withFont:amountFont];
+             _balance.image = UIGraphicsGetImageFromCurrentImageContext();
+diff --git a/app/features/gifts/exteria_larp_market_geometry.h b/app/features/gifts/exteria_larp_market_geometry.h
+index 096bf8c..05b7c72 100644
+--- a/app/features/gifts/exteria_larp_market_geometry.h
++++ b/app/features/gifts/exteria_larp_market_geometry.h
+@@ -6,7 +6,7 @@
+ #define LARP_MARKET_FILTER_EDGE 16.0
+ #define LARP_MARKET_FILTER_HEIGHT 38.0
+ #define LARP_MARKET_FILTER_COUNT 4
+-#define LARP_MARKET_RIBBON_OVERHANG 6.0
++#define LARP_MARKET_RIBBON_OVERHANG 0.0
+ static inline double larp_market_min(double a,double b) { return a < b ? a : b; }
+ static inline double larp_market_max(double a,double b) { return a > b ? a : b; }
+ static inline double larp_market_safe_width(double w) { return w > 0 && w < 100000 ? w : 0; }
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index f27c591..cf4aa49 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -19,37 +19,6 @@ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+     {-72, -57}, {-148, -3}, {-95, 52}, {92, -47}, {149, -2}, {109, 55}
+ };
+ 
+-/* the soft light behind a gift: the color of its backdrop at the middle, fading to nothing at the edge, with three small sparkles round it */
+-@interface ExteriaGiftGlowView : UIView {
+-    UIColor *_color;
+-}
+-@property (nonatomic, retain) UIColor *color;
+-@end
+-
+-@implementation ExteriaGiftGlowView
+-
+-@synthesize color = _color;
+-
+-- (id)initWithFrame:(CGRect)frame {
+-    self = [super initWithFrame:frame];
+-    if (!self) return nil;
+-    self.backgroundColor = [UIColor clearColor];
+-    self.opaque = NO;
+-    return self;
+-}
+-
+-- (void)dealloc {
+-    [_color release];
+-    [super dealloc];
+-}
+-
+-- (void)setColor:(UIColor *)color {
+-    if (color == _color) return;
+-    [_color release];
+-    _color = [color retain];
+-    [self setNeedsDisplay];
+-}
+-
+ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat radius) {
+     CGContextMoveToPoint(context, center.x, center.y - radius);
+     CGContextAddQuadCurveToPoint(context, center.x, center.y, center.x + radius, center.y);
+@@ -59,67 +28,26 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     CGContextFillPath(context);
+ }
+ 
+-/* the classic gift stands on a glass medallion: the color of its backdrop lit from above, a dark rim over a lit one, a gloss on the upper half and a shadow under the disc */
+-- (void)drawMedallion {
+-    CGFloat red = 0.45, green = 0.40, blue = 0.62, alpha = 0;
+-    if (_color) [_color getRed:&red green:&green blue:&blue alpha:&alpha];
+-    CGContextRef context = UIGraphicsGetCurrentContext();
+-    CGFloat side = self.bounds.size.width;
+-    CGRect disc = CGRectMake(side * 0.12, side * 0.1, side * 0.76, side * 0.76);
+-    CGContextSaveGState(context);
+-    CGContextSetShadowWithColor(context, CGSizeMake(0, 2), 3, [UIColor colorWithWhite:0 alpha:0.5].CGColor);
+-    [[UIColor colorWithRed:red * 0.6 green:green * 0.6 blue:blue * 0.6 alpha:1] setFill];
+-    CGContextFillEllipseInRect(context, disc);
+-    CGContextRestoreGState(context);
+-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGFloat body[] = {MIN(1, red + (1 - red) * 0.35), MIN(1, green + (1 - green) * 0.35), MIN(1, blue + (1 - blue) * 0.35), 1,
+-                      red, green, blue, 1,
+-                      red * 0.7, green * 0.7, blue * 0.7, 1};
+-    CGFloat at[] = {0, 0.5, 1};
+-    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, body, at, 3);
+-    CGContextSaveGState(context);
+-    CGRect face = CGRectInset(disc, 1.5, 1.5);
+-    CGContextAddEllipseInRect(context, face);
+-    CGContextClip(context);
+-    CGContextDrawLinearGradient(context, gradient, CGPointMake(0, face.origin.y), CGPointMake(0, CGRectGetMaxY(face)), 0);
+-    CGFloat shine[] = {1, 1, 1, 0.5, 1, 1, 1, 0.06};
+-    CGGradientRef gloss = CGGradientCreateWithColorComponents(space, shine, NULL, 2);
+-    CGContextAddEllipseInRect(context, CGRectMake(face.origin.x + face.size.width * 0.08, face.origin.y - face.size.height * 0.1, face.size.width * 0.84, face.size.height * 0.62));
+-    CGContextClip(context);
+-    CGContextDrawLinearGradient(context, gloss, CGPointMake(0, face.origin.y), CGPointMake(0, face.origin.y + face.size.height * 0.52), 0);
+-    CGContextRestoreGState(context);
+-    CGGradientRelease(gloss);
+-    CGGradientRelease(gradient);
+-    CGColorSpaceRelease(space);
+-    [[UIColor colorWithRed:red * 0.45 green:green * 0.45 blue:blue * 0.45 alpha:1] setStroke];
+-    CGContextSetLineWidth(context, 1);
+-    CGContextStrokeEllipseInRect(context, CGRectInset(disc, 0.5, 0.5));
+-    [[UIColor colorWithWhite:1 alpha:0.45] setStroke];
+-    CGContextStrokeEllipseInRect(context, CGRectInset(disc, 1.5, 1.5));
+-}
+-
+-- (void)drawRect:(CGRect)rect {
+-    (void)rect;
+-    if (ExteriaThemeIsClassic()) {
+-        [self drawMedallion];
+-        return;
+-    }
+-    /* a glass bubble: the gift's own backdrop tinted disc, translucent so the
+-       ground blurs through it, with a glossy highlight on the upper left */
+-    CGFloat red = 0.45, green = 0.62, blue = 0.85, alpha = 0;
+-    if (_color) [_color getRed:&red green:&green blue:&blue alpha:&alpha];
++/* a glass bubble holding one gift: the color of its backdrop lit from above,
++   a glossy cap and a bright rim, rendered once into the disc's picture */
++static UIImage *ExteriaGiftDiscImage(UIColor *color) {
++    BOOL classic = ExteriaThemeIsClassic();
++    CGFloat side = GLOW_SIDE;
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, ExteriaScreenScale());
+     CGContextRef context = UIGraphicsGetCurrentContext();
+-    CGFloat side = self.bounds.size.width;
++    CGFloat red = 0.45, green = 0.55, blue = 0.82;
++    if (color) [color getRed:&red green:&green blue:&blue alpha:NULL];
+     CGRect disc = CGRectMake(side * 0.10, side * 0.08, side * 0.80, side * 0.80);
+     CGContextSaveGState(context);
+     CGContextSetShadowWithColor(context, CGSizeMake(0, 3), 6, [UIColor colorWithWhite:0 alpha:0.45].CGColor);
+-    [[UIColor colorWithRed:red * 0.55 green:green * 0.55 blue:blue * 0.55 alpha:0.72] setFill];
++    [[UIColor colorWithRed:red * 0.55 green:green * 0.55 blue:blue * 0.55 alpha:classic ? 1 : 0.85] setFill];
+     CGContextFillEllipseInRect(context, disc);
+     CGContextRestoreGState(context);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.72,
+-                      red, green, blue, 0.52,
+-                      red * 0.65, green * 0.65, blue * 0.65, 0.64};
++    CGFloat top = classic ? 1 : 0.95, mid = classic ? 1 : 0.85, bottom = classic ? 1 : 0.9;
++    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), top,
++                      red, green, blue, mid,
++                      red * 0.65, green * 0.65, blue * 0.65, bottom};
+     CGFloat at[] = {0, 0.5, 1};
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, body, at, 3);
+     CGContextSaveGState(context);
+@@ -136,22 +64,28 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     CGGradientRelease(gloss);
+     CGGradientRelease(gradient);
+     CGColorSpaceRelease(space);
+-    [[UIColor colorWithWhite:1 alpha:0.75] setStroke];
+-    CGContextSetLineWidth(context, 1.5);
+-    CGContextStrokeEllipseInRect(context, CGRectInset(disc, 0.75, 0.75));
+-    CGPoint middle = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
++    if (classic) {
++        [[UIColor colorWithRed:red * 0.45 green:green * 0.45 blue:blue * 0.45 alpha:1] setStroke];
++        CGContextSetLineWidth(context, 1);
++        CGContextStrokeEllipseInRect(context, CGRectInset(disc, 0.5, 0.5));
++    }
++    [[UIColor colorWithWhite:1 alpha:0.85] setStroke];
++    CGContextSetLineWidth(context, 2);
++    CGContextStrokeEllipseInRect(context, CGRectInset(disc, 1, 1));
++    CGPoint middle = CGPointMake(side / 2, side / 2);
+     CGContextSetRGBFillColor(context, 1, 1, 1, 0.8);
+-    CGFloat unit = self.bounds.size.width / 66.0;
++    CGFloat unit = side / 66.0;
+     ExteriaDrawSparkle(context, CGPointMake(middle.x + 22 * unit, middle.y - 24 * unit), 3.2 * unit);
+     ExteriaDrawSparkle(context, CGPointMake(middle.x - 24 * unit, middle.y + 18 * unit), 2.6 * unit);
+     ExteriaDrawSparkle(context, CGPointMake(middle.x - 16 * unit, middle.y - 26 * unit), 1.8 * unit);
++    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    return image;
+ }
+ 
+-@end
+-
+ @interface ExteriaProfileGiftsView () {
+     ExteriaMediaCache *_media;
+-    ExteriaGiftGlowView *_glows[SLOT_COUNT];
++    UIImageView *_glows[SLOT_COUNT];
+     UIImageView *_pictures[SLOT_COUNT];
+     NSUInteger _count;
+     NSUInteger _token;
+@@ -174,8 +108,9 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     _media = [media retain];
+     self.userInteractionEnabled = NO;
+     for (NSUInteger i = 0; i < SLOT_COUNT; ++i) {
+-        _glows[i] = [[ExteriaGiftGlowView alloc] init];
++        _glows[i] = [[UIImageView alloc] init];
+         _glows[i].hidden = YES;
++        _glows[i].contentMode = UIViewContentModeScaleToFill;
+         [self addSubview:_glows[i]];
+         _pictures[i] = [[UIImageView alloc] init];
+         _pictures[i].contentMode = UIViewContentModeScaleAspectFit;
+@@ -216,9 +151,7 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+ - (void)showGift:(ExteriaStarGift *)gift inSlot:(NSUInteger)slot token:(NSUInteger)token {
+     /* the light shows with the picture, so a gift that has not loaded does not leave an empty disc */
+     _glows[slot].hidden = YES;
+-    _glows[slot].color = gift.hasBackdropColors ? ExteriaGiftRgb(gift.backdropCenter) : nil;
+-    /* the classic gift always stands on its medallion, in the slate of the app when it has no backdrop */
+-    BOOL medallion = ExteriaThemeIsClassic();
++    _glows[slot].image = ExteriaGiftDiscImage(gift.hasBackdropColors ? ExteriaGiftRgb(gift.backdropCenter) : nil);
+     _pictures[slot].hidden = NO;
+     _pictures[slot].image = nil;
+     ExteriaMedia *sticker = gift.sticker;
+@@ -236,19 +169,16 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     if (ready) {
+         _pictures[slot].image = ready;
+         _glows[slot].hidden = !glows;
+-        [_glows[slot] setNeedsDisplay];
+         return;
+     }
+     [_media loadImageForFile:file maxSide:pixels completion:^(UIImage *image) {
+         if (token != _token || !image) return;
+-        /* the load finishes off the main queue; the picture still shows
+-           through its orbit animation, but the disc only draws when it is
+-           unhidden on the main thread with a display pass of its own */
++        /* the load finishes off the main queue, so the picture and its
++           glass are shown together on the main thread */
+         dispatch_async(dispatch_get_main_queue(), ^{
+             if (token != _token) return;
+             _pictures[slot].image = image;
+             _glows[slot].hidden = !glows;
+-            [_glows[slot] setNeedsDisplay];
+         });
+     }];
+ }
+@@ -337,11 +267,9 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         _glows[i].frame = CGRectMake(center.x - GLOW_SIDE / 2, center.y - GLOW_SIDE / 2, GLOW_SIDE, GLOW_SIDE);
+         _pictures[i].frame = CGRectMake(center.x - GIFT_SIDE / 2, center.y - GIFT_SIDE / 2, GIFT_SIDE, GIFT_SIDE);
+         /* the glass is there whenever its gift is, whatever order the
+-           loads and layouts happened in; a layout pass is on the main
+-           thread, so it can always ask the disc to draw */
++           loads and layouts happened in */
+         BOOL showGlow = !_pictures[i].hidden && _pictures[i].image;
+         _glows[i].hidden = !showGlow;
+-        if (showGlow) [_glows[i] setNeedsDisplay];
+     }
+     [self startOrbit];
+ }
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 8342e39..108796a 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -117,11 +117,13 @@ class GiftParticles(unittest.TestCase):
+   item=read("app/features/chats/exteria_chat_item.m")
+   self.assertIn("Gift for %@",item)
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+-  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.22, colors)",backdrop)
++  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.15, colors)",backdrop)
++  self.assertIn("ExteriaBlend(_edgeColor, 0x000000, 0.40, colors + 4)",backdrop)
+   self.assertIn("i / 170.0",read("app/lifecycle/exteria_back_swipe.m"))
+   self.assertIn("BOOL showGlow = !_pictures[i].hidden && _pictures[i].image;",read("app/features/profile/exteria_profile_gifts_view.m"))
+   self.assertIn("dispatch_async(dispatch_get_main_queue()",read("app/features/profile/exteria_profile_gifts_view.m"))
+-  self.assertIn("[_glows[i] setNeedsDisplay];",read("app/features/profile/exteria_profile_gifts_view.m"))
++  self.assertIn("ExteriaGiftDiscImage",read("app/features/profile/exteria_profile_gifts_view.m"))
++  self.assertIn("UIImageView *_glows[SLOT_COUNT];",read("app/features/profile/exteria_profile_gifts_view.m"))
+   self.assertIn("animateKeyframesWithDuration:total",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("dictionaryWithCapacity:4",wallet)
+   self.assertIn("finishSelectionToSavedMessages",C)
+@@ -133,7 +135,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("saturation = MIN(0.95, MAX(0.50, saturation * 1.6 + 0.12));",backdrop)
+   self.assertIn("value = MIN(0.92, value * 1.06 + 0.02);",backdrop)
+   self.assertIn("larpIsOwnCatalog",read("app/features/gifts/exteria_gift_catalog_controller.m"))
+-  self.assertIn("LARP_MARKET_RIBBON_OVERHANG 6.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
++  self.assertIn("LARP_MARKET_RIBBON_OVERHANG 0.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
+   self.assertIn("MIN(252, w - 56)",detail)
+   self.assertIn("_previewRibbon",detail)
+   self.assertIn("ExteriaApplyWallpaperStyle(wallpaper, ExteriaThemeIsClassic(), ExteriaThemeIsDark())",detail)

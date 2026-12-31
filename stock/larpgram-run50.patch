@@ -1,0 +1,169 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index b746f6f..a9f9b20 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -286,18 +286,17 @@ static UIBezierPath *ExteriaExpressiveShape(ExpressiveShape kind, CGPoint center
+ }
+ @end
+ 
+-/* Same folded diagonal silhouette for the ink and the actual material mask. */
++/* The reference band is one flat diagonal slab whose squared ends stick
++   out past the tile's top and right edges; no fold at the corner. */
+ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat cap=LARP_MARKET_RIBBON_OVERHANG, w=size.width-cap;
+     CGFloat reach=larp_market_ribbon_reach(w), belt=larp_market_ribbon_belt(reach), x=w-reach;
+     if(w<=0||belt<4) return nil;
+     UIBezierPath *face=[UIBezierPath bezierPath];
+-    [face moveToPoint:CGPointMake(x,cap)];
+-    [face addQuadCurveToPoint:CGPointMake(x+4,0.6) controlPoint:CGPointMake(x,0.6)];
+-    [face addLineToPoint:CGPointMake(x+belt,0.6)];
+-    [face addLineToPoint:CGPointMake(w+cap-0.5,reach-belt+cap)];
+-    [face addQuadCurveToPoint:CGPointMake(w+cap-0.5,reach+cap-1) controlPoint:CGPointMake(w+cap,reach+cap-1)];
+-    [face addQuadCurveToPoint:CGPointMake(w,reach+cap) controlPoint:CGPointMake(w+cap-1,reach+cap)];
++    [face moveToPoint:CGPointMake(x,0)];
++    [face addLineToPoint:CGPointMake(x+belt,0)];
++    [face addLineToPoint:CGPointMake(size.width,reach-belt)];
++    [face addLineToPoint:CGPointMake(size.width,reach)];
+     [face closePath];
+     return face;
+ }
+@@ -405,62 +404,22 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat cap=LARP_MARKET_RIBBON_OVERHANG, w=size.width-cap;
+     CGFloat reach=larp_market_ribbon_reach(w), belt=larp_market_ribbon_belt(reach), x=w-reach;
+     if(w<=0||belt<4) return;
+-    uint32_t baseColor = [self ribbonBaseColor];
+-    CGFloat a[4],b[4];
+-    ExteriaBlend(baseColor,0x000000,0.52,a);
+-    ExteriaBlend(baseColor,0x000000,0.26,b);
+-    CGContextSetRGBFillColor(ctx,a[0],a[1],a[2],1);
+-    CGContextBeginPath(ctx);
+-    CGContextMoveToPoint(ctx,x-2,cap); CGContextAddLineToPoint(ctx,x+3,0);
+-    CGContextAddLineToPoint(ctx,x+8,cap+2); CGContextClosePath(ctx); CGContextFillPath(ctx);
+-    CGContextBeginPath(ctx);
+-    CGContextMoveToPoint(ctx,w,reach+cap+2); CGContextAddLineToPoint(ctx,w+cap,reach+cap-1);
+-    CGContextAddLineToPoint(ctx,w,reach+cap-7); CGContextClosePath(ctx); CGContextFillPath(ctx);
++    /* one flat slab in this gift's own hue, no bevel, no edge lines */
+     UIBezierPath *face=ExteriaRaisedRibbonFace(size);
+     if (!face) return;
+-    BOOL opaque = ExteriaThemeAppleOpaque() || UIAccessibilityIsReduceTransparencyEnabled();
+-    BOOL material = _ribbonMaterial && !_ribbonMaterial.hidden;
+-    (void)opaque; (void)material;
++    CGFloat fill[4];
++    ExteriaBlend([self ribbonBaseColor],0x000000,0.12,fill);
++    CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1);
++    CGContextAddPath(ctx,face.CGPath); CGContextFillPath(ctx);
+     CGContextSaveGState(ctx);
+-    CGContextSetShadowWithColor(ctx,CGSizeMake(-0.7,1.3),2,[UIColor colorWithWhite:0 alpha:0.32].CGColor);
+-    /* the serial ribbon is this gift's own backdrop hue, darkened for
+-       depth and opaque like in the reference market, not a neutral band */
+-    CGContextSetRGBFillColor(ctx,b[0],b[1],b[2],1);
+-    CGContextAddPath(ctx,face.CGPath); CGContextFillPath(ctx); CGContextRestoreGState(ctx);
+-    CGContextSaveGState(ctx);
+-    CGContextAddPath(ctx,face.CGPath); CGContextClip(ctx);
+-    // Neutral transparent bevel. The real card supplies the hue through the
+-    // live blur; tint does not paint a different colored band onto the card.
+-    CGFloat colors[20]={0,0,0,0.18, 1,1,1,0.08, 0,0,0,0.04, 0,0,0,0.10, 0,0,0,0.24};
+-    {
+-        ExteriaBlend(baseColor,0x000000,0.30,colors);
+-        ExteriaBlend(baseColor,0xffffff,0.14,colors+4);
+-        ExteriaBlend(baseColor,0x000000,0.10,colors+8);
+-        ExteriaBlend(baseColor,0x000000,0.20,colors+12);
+-        ExteriaBlend(baseColor,0x000000,0.38,colors+16);
+-    }
+-    const CGFloat stops[]={0,0.10,0.27,0.86,1};
+-    CGColorSpaceRef rgb=CGColorSpaceCreateDeviceRGB();
+-    CGGradientRef gradient=CGGradientCreateWithColorComponents(rgb,colors,stops,5);
+-    if(gradient) {
+-        CGPoint low=CGPointMake(x+reach*0.5,cap+reach*0.5);
+-        CGPoint high=CGPointMake(low.x+belt*0.5,low.y-belt*0.5);
+-        CGContextDrawLinearGradient(ctx,gradient,low,high,kCGGradientDrawsBeforeStartLocation|kCGGradientDrawsAfterEndLocation);
+-        CGGradientRelease(gradient);
+-    }
+-    CGColorSpaceRelease(rgb);
+-    CGContextSetLineWidth(ctx,0.8);
+-    CGContextSetStrokeColorWithColor(ctx,[UIColor colorWithWhite:1 alpha:0.22].CGColor);
+-    CGContextMoveToPoint(ctx,x+1.8,cap); CGContextAddLineToPoint(ctx,w+0.5,reach+cap-1.8); CGContextStrokePath(ctx);
+-    CGContextSetStrokeColorWithColor(ctx,[UIColor colorWithWhite:0 alpha:0.29].CGColor);
+-    CGContextMoveToPoint(ctx,x+belt-1,cap); CGContextAddLineToPoint(ctx,w+cap,reach-belt+cap+1); CGContextStrokePath(ctx);
+-    CGFloat mid=x+belt*0.5;
+-    CGContextTranslateCTM(ctx,(mid+w)/2+1,cap+(w-mid)/2-1);
++    CGFloat centerX=(2*x+belt+2*size.width)/4, centerY=(2*reach-belt)/4;
++    CGContextTranslateCTM(ctx,centerX,centerY);
+     CGContextRotateCTM(ctx,(CGFloat)M_PI/4);
+-    CGFloat width=MAX(1,(reach-belt*0.5)*1.414+4);
++    CGFloat topMidX=x+belt*0.5, rightMidY=reach-belt*0.5;
++    CGFloat dx=size.width-topMidX, dy=rightMidY;
++    CGFloat width=MAX(1,sqrt(dx*dx+dy*dy)-6);
+     UIFont *font=ExteriaFontSemibold(MIN(12.5,reach*0.22));
+     while(font.pointSize>8 && [_text sizeWithFont:font].width>width) font=ExteriaFontSemibold(font.pointSize-0.5);
+-    CGContextSetShadowWithColor(ctx,CGSizeMake(0,0.6),1,[UIColor colorWithWhite:0 alpha:0.48].CGColor);
+     [[UIColor whiteColor] setFill];
+     ExteriaDrawStringIn(_text,font,CGRectMake(-width/2,-font.lineHeight/2,width,font.lineHeight),ExteriaStringTailTruncate,ExteriaTextAlignmentCenter);
+     CGContextRestoreGState(ctx);
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 19b0202..2b02c79 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1838,8 +1838,11 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+index];
+         if (!chip || chip.hidden) continue;
+         CGFloat label=ceil([titles[index] sizeWithFont:ExteriaFontSemibold(14)].width);
+-        CGFloat icon=index<4?20:0;
+-        CGFloat width=label+icon+32;
++        /* reference chip metrics: the $ glyph is wide, the sort chevrons are
++           narrow, and all four chips fit the screen instead of cutting the
++           Symbol chip in half */
++        CGFloat icon=index==0&&_sortMode==0?20:(index<4?11:0);
++        CGFloat width=label+icon+25;
+         chip.frame=CGRectMake(x,y,width,LARP_MARKET_FILTER_HEIGHT);
+         x+=width+LARP_MARKET_FILTER_GAP;
+     }
+diff --git a/tests/python/test_v17_media_source.py b/tests/python/test_v17_media_source.py
+index 4222ae2..2c2a25d 100644
+--- a/tests/python/test_v17_media_source.py
++++ b/tests/python/test_v17_media_source.py
+@@ -29,8 +29,12 @@ class V17MediaSource(unittest.TestCase):
+   self.assertIn('_listing = info.marketListing && info.unique && !_card && !_story;',V)
+  def test_raised_ribbon_is_scoped(self):
+   self.assertIn('_ribbonView.raised = _listing;',V)
++  raised=R[R.index('@implementation ExteriaGiftRibbonView'):]
++  for x in ('CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)','ExteriaRaisedRibbonFace(size)'):
++   self.assertIn(x,raised)
++  draw=raised.split('- (void)drawRaisedRibbon:',1)[1].split('/* a band across',1)[0]
+   for x in ('CGContextSetShadowWithColor','CGContextDrawLinearGradient','CGContextStrokePath'):
+-   self.assertIn(x,R[R.index('@implementation ExteriaGiftRibbonView'):])
++   self.assertNotIn(x,draw)
+  def test_filters_keep_real_network_calls(self):
+   for x in ('[self installPriceMenu:chip]','@selector(chipTapped:)','[self.session larpListings:','[self layoutMarketChips]'):
+    self.assertIn(x,A)
+diff --git a/tests/python/test_v19_market_grid_source.py b/tests/python/test_v19_market_grid_source.py
+index 7075735..6b7d4ce 100644
+--- a/tests/python/test_v19_market_grid_source.py
++++ b/tests/python/test_v19_market_grid_source.py
+@@ -34,7 +34,7 @@ class V19MarketGrid(unittest.TestCase):
+         for x in ("_gramBadge.hidden = !(_listing && info.gramAmount > 0)","LarpGramDiamond(20)","self.layer.masksToBounds = !_listing",
+                   "LARP_MARKET_RIBBON_OVERHANG","_backdrop.layer.masksToBounds = YES"):
+             self.assertIn(x,self.grid)
+-        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetShadowWithColor","CGGradientCreateWithColorComponents(rgb,colors,stops,5)"):
++        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)"):
+             self.assertIn(x,self.ribbon)
+     def test_full_screen_from_attachment_sheet(self):
+         method=self.catalog.split("- (void)giftGrid:(ExteriaGiftGridView *)grid didSelectIndex:",1)[1]
+diff --git a/tests/python/test_v21_ribbon_material_source.py b/tests/python/test_v21_ribbon_material_source.py
+index fa77357..39a773a 100644
+--- a/tests/python/test_v21_ribbon_material_source.py
++++ b/tests/python/test_v21_ribbon_material_source.py
+@@ -11,8 +11,12 @@ class V21Ribbon(unittest.TestCase):
+                   "CGPathGetBoundingBox(face.CGPath)","_ribbonMaterial.frame = box","_ribbonMask.path = local","ExteriaRaisedRibbonFace(size)"):
+             self.assertIn(x,self.code)
+     def test_neutral_translucency_and_opaque_fallback(self):
+-        for x in ("CGContextSetRGBFillColor(ctx,b[0],b[1],b[2],1)","0,0,0,0.18, 1,1,1,0.08","ExteriaBlend(baseColor,0x000000,0.30,colors)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
++        # the band is one flat slab now: no bevel gradient, no edge lines
++        for x in ("CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)","ExteriaBlend([self ribbonBaseColor],0x000000,0.12,fill)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
+             self.assertIn(x,self.code)
++        raised=self.code.split("- (void)drawRaisedRibbon:",1)[1].split("/* a band across",1)[0]
++        self.assertNotIn("CGGradientCreateWithColorComponents(rgb,colors,stops,5)",raised)
++        self.assertNotIn("CGContextStrokePath(ctx)",raised)
+     def test_actual_serial_and_fold_scope_preserved(self):
+         self.assertIn("_ribbonView.raised = _listing",self.grid)
+         self.assertIn("_listing = info.marketListing && info.unique && !_card && !_story",self.grid)

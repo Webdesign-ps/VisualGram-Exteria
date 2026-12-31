@@ -1,0 +1,273 @@
+diff --git a/app/features/chats/exteria_gift_card.m b/app/features/chats/exteria_gift_card.m
+index 98b7ec5..ae58206 100644
+--- a/app/features/chats/exteria_gift_card.m
++++ b/app/features/chats/exteria_gift_card.m
+@@ -297,6 +297,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     NSUInteger _token;
+     BOOL _active;
+     BOOL _played;
++    BOOL _burstDone;
+     BOOL _animationReady;
+     CAEmitterLayer *_previewBurst;
+ }
+@@ -343,7 +344,10 @@ static UIImage *ExteriaGiftParticleImage(void) {
+ }
+ 
+ - (void)showPreviewBurst {
+-    if (!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed] || _previewBurst) return;
++    /* every gift card bursts once when it first plays on screen — a gift
++       just sent lands in the chat under this confetti, not only premium */
++    if (![self animationAllowed] || _previewBurst || _burstDone) return;
++    _burstDone = YES;
+     if (@available(iOS 9.0, *)) if ([NSProcessInfo processInfo].lowPowerModeEnabled) return;
+     CGSize pixel = CGSizeMake(5,5);
+     UIGraphicsBeginImageContextWithOptions(pixel,NO,0);
+@@ -362,12 +366,12 @@ static UIImage *ExteriaGiftParticleImage(void) {
+         CAEmitterCell *cell = [CAEmitterCell emitterCell];
+         cell.contents = (id)particle.CGImage;
+         cell.color = color.CGColor;
+-        cell.birthRate = 26;
+-        cell.lifetime = 0.85;
+-        cell.lifetimeRange = 0.12;
+-        cell.velocity = 85;
+-        cell.velocityRange = 36;
+-        cell.yAcceleration = 74;
++        cell.birthRate = 34;
++        cell.lifetime = 1.05;
++        cell.lifetimeRange = 0.15;
++        cell.velocity = 135;
++        cell.velocityRange = 55;
++        cell.yAcceleration = 95;
+         cell.emissionRange = 2 * M_PI;
+         cell.spinRange = 5;
+         cell.scale = 0.80;
+@@ -404,6 +408,7 @@ static UIImage *ExteriaGiftParticleImage(void) {
+     [_layout release];
+     _layout = nil;
+     _played = NO;
++    _burstDone = NO;
+     _animationReady = NO;
+     [_text setSparkling:NO];
+ }
+@@ -551,10 +556,13 @@ static UIImage *ExteriaGiftParticleImage(void) {
+ 
+ /* the animation plays once, the first time the card is on screen; scrolling back does not run it again */
+ - (void)playIfDue {
+-    if (!_active || _played || !_lottie || ![self animationAllowed] ||
+-        (LarpPremiumPreviewMonths(_layout.gift) && !_animationReady)) return;
++    if (!_active || _played || ![self animationAllowed]) return;
++    if (LarpPremiumPreviewMonths(_layout.gift) && (!_lottie || !_animationReady)) return;
++    /* a real gift waits for its animation data; a local one has its poster
++       already, so its burst does not wait for a lottie that may not exist */
++    if (!_lottie && !_layout.gift.local) return;
+     _played = YES;
+-    [_lottie playOnce];
++    if (_lottie) [_lottie playOnce];
+     [self showPreviewBurst];
+ }
+ 
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index fa31e9d..5aa5bc3 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -396,6 +396,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     NSString *_next;
+     NSString *_attribute;
+     ExteriaWeakReference *_menuOwner;
++    ExteriaWeakReference *_larpParentCatalog;
+     UIControl *_overlay;
+     UIView *_pickerPanel;
+     UIScrollView *_values;
+@@ -480,6 +481,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     [_next release];
+     [_attribute release];
+     [_menuOwner clear]; [_menuOwner release];
++    [_larpParentCatalog release];
+     [_offers release];
+     [_marketHeaderShade release];
+     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
+@@ -508,8 +510,17 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ 
+ - (void)buildBodyInView:(UIView *)root {
+     BOOL attachment = [self usesAttachmentCatalogHeader];
+-    root.backgroundColor = (attachment || (_dialog && _dialog.saved)) ? (ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : ExteriaColorScreen())
+-        : (_collectionId ? ExteriaColorScreen() : ExteriaColorModalBackdrop());
++    /* the market page is black from everywhere; the catalog is the gray
++       attachment sheet only when gifting to somebody else — for yourself
++       (Saved Messages or your own profile) it is black like the reference */
++    BOOL selfDialog = _dialog && _dialog.saved;
++    if (!ExteriaThemeIsDark()) {
++        root.backgroundColor = ExteriaColorScreen();
++    } else if (_collectionId || selfDialog || !attachment) {
++        root.backgroundColor = [UIColor blackColor];
++    } else {
++        root.backgroundColor = ExteriaColorOfRGB(0x1e1e1e);
++    }
+     _amount = [[UILabel alloc] init];
+     _amount.font = ExteriaFontSemibold(12);
+     _amount.adjustsFontSizeToFitWidth = YES;
+@@ -920,6 +931,16 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     [self goBack];
+ }
+ 
++/* after gifting to somebody else the sheet closes straight into that chat,
++   where the gift lands with its burst, instead of staying in the catalog */
++- (void)finishSelectionToRecipientChat {
++    if (!_dialog || _dialog.saved || _dialog.peerId <= 0) return;
++    ExteriaWeakReference *weak = _menuOwner;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++        [(ExteriaGiftCatalogController *)weak.target finishSelection];
++    });
++}
++
+ - (void)finishPremiumPreviewWithGeneration:(NSUInteger)generation {
+     if (!_pendingPremiumMonths || generation != _premiumPreviewGeneration) return;
+     NSInteger months = _pendingPremiumMonths;
+@@ -968,14 +989,9 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     if (_pendingPremiumMonths || self.presentedViewController) return;
+     _pendingPremiumMonths = months;
+         NSUInteger generation = ++_premiumPreviewGeneration;
+-        if (_premiumMovies[@(months)]) {
+-            [self finishPremiumPreviewWithGeneration:generation];
+-            return;
+-        }
+-        ExteriaWeakReference *weak = _menuOwner;
+-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+-            [(ExteriaGiftCatalogController *)weak.target finishPremiumPreviewWithGeneration:generation];
+-        });
++        /* no sticker movies are loaded any more, so the preview opens at
++           once on the drawn box artwork instead of waiting for a timeout */
++        [self finishPremiumPreviewWithGeneration:generation];
+ }
+ 
+ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+@@ -1185,40 +1201,9 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+                 }
+             }
+         }];
+-        [self.session larpPremiumArt:^(NSDictionary *files) {
+-            for (NSNumber *months in files) {
+-                ExteriaMedia *media = files[months];
+-                if (media.stickerFormat != EXTERIA_STICKER_ANIMATED) continue;
+-                [self.media loadDataForFile:media.file completion:^(NSData *data) {
+-                    if (!data.length || data.length > 512 * 1024 ||
+-                        ExteriaFileFormatOfData(data) != ExteriaFileFormatGzip) return;
+-                    UIImageView *art = (UIImageView *)[[_offers viewWithTag:months.integerValue] viewWithTag:101];
+-                    ExteriaLottieView *movie = [[[ExteriaLottieView alloc] initWithPackedData:data key:media.file.key] autorelease];
+-                    if (!art || !movie) return;
+-                    if (!_premiumMovies) _premiumMovies = [[NSMutableDictionary alloc] init];
+-                    _premiumMovies[months] = data;
+-                    [art.superview.superview layoutIfNeeded];
+-                    movie.frame = art.bounds;
+-                    movie.autoresizingMask = UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleWidth;
+-                    ExteriaWeakReference *ref = _menuOwner;
+-                    ExteriaWeakReference *weakMovie = [ExteriaWeakReference referenceTo:movie];
+-                    movie.firstFrameHandler = ^{
+-                        ExteriaGiftCatalogController *owner = ref.target;
+-                        if (!owner) return;
+-                        UIImageView *image = (UIImageView *)[[owner->_offers viewWithTag:months.integerValue] viewWithTag:101];
+-                        ExteriaLottieView *player = weakMovie.target;
+-                        if (!image || player.superview != image) return;
+-                        image.image = nil;
+-                        if (!ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [player playOnce];
+-                    };
+-                    [art addSubview:movie];
+-                    [movie rewind];
+-                    if (_pendingPremiumMonths == months.integerValue) {
+-                        [self finishPremiumPreviewWithGeneration:_premiumPreviewGeneration];
+-                    }
+-                }];
+-            }
+-        }];
++        /* The original premium sticker movies are never loaded: they
++           replaced the drawn boxes for a flash when the catalog opened.
++           The offers keep only the drawn LarpPremiumBox artwork. */
+     }
+     if (_collectionId) {
+         _walletMenu.hidden = NO;
+@@ -1966,6 +1951,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             detail.changedHandler = ^{
+                 ExteriaGiftCatalogController *catalog = weak.target;
+                 if (catalog && catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
++                [catalog finishSelectionToRecipientChat];
+             };
+             /* in somebody else's chat the tap goes straight to Confirm
+                Transfer for that person; only in Saved Messages does the
+@@ -2005,7 +1991,10 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         ExteriaWeakReference *parent = _menuOwner;
+         detail.changedHandler = ^{
+             ExteriaGiftCatalogController *market = parent.target;
+-            if (market) [market performSelector:@selector(goBack) withObject:nil afterDelay:0.25];
++            if (!market) return;
++            [market performSelector:@selector(goBack) withObject:nil afterDelay:0.25];
++            ExteriaGiftCatalogController *outer = market->_larpParentCatalog.target;
++            if (outer && market->_dialog && !market->_dialog.saved) [outer finishSelectionToRecipientChat];
+         };
+         [detail showInViewController:self];
+         return;
+@@ -2015,6 +2004,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         _openingMarket = YES;
+         ExteriaGiftCatalogController *market = [[[ExteriaGiftCatalogController alloc] initWithSession:self.session dialog:_dialog avatars:self.avatars media:self.media] autorelease];
+         market->_collectionId = gift.giftId;
++        market->_larpParentCatalog = [_menuOwner retain];
+         market.screenTitle = gift.title.length ? gift.title : ExteriaLarpText(@"Market", @"Маркет");
+         // A collection opens a full page, not another detent of the attachment sheet.
+         UINavigationController *current = self.navigationController;
+@@ -2046,6 +2036,10 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         detail.larpListing = YES;
+         detail.folderDialog = _dialog;
+         detail.larpPreferredCurrencies = _currencies;
++        ExteriaWeakReference *weak = _menuOwner;
++        detail.changedHandler = ^{
++            [(ExteriaGiftCatalogController *)weak.target finishSelectionToRecipientChat];
++        };
+         [detail showInViewController:self];
+         return;
+     }
+diff --git a/tests/python/test_v16_media_source.py b/tests/python/test_v16_media_source.py
+index 0cbf0f7..0867bfd 100644
+--- a/tests/python/test_v16_media_source.py
++++ b/tests/python/test_v16_media_source.py
+@@ -16,9 +16,11 @@ class PreviewMedia(unittest.TestCase):
+             self.assertIn('LarpPremiumPreviewNotice()',text)
+         self.assertIn('if (!gift.local) return 0;', VISUAL)
+     def test_premium_media_is_bounded_and_awaited(self):
+-        self.assertIn('data.length > 512 * 1024',CAT)
++        # the original premium sticker movies are never loaded any more: the
++        # drawn boxes stay, and the preview opens immediately on them
++        self.assertNotIn('larpPremiumArt',CAT)
+         self.assertIn('generation != _premiumPreviewGeneration',CAT)
+-        self.assertIn('2 * NSEC_PER_SEC',CAT)
++        self.assertNotIn('2 * NSEC_PER_SEC',CAT)
+         self.assertIn('VGData(animation, VGMaxModelBytes)',VISUAL)
+         self.assertIn('packed ?: art',VISUAL)
+     def test_poster_survives_until_ready(self):
+diff --git a/tests/python/test_v17_media_source.py b/tests/python/test_v17_media_source.py
+index 88e6323..4222ae2 100644
+--- a/tests/python/test_v17_media_source.py
++++ b/tests/python/test_v17_media_source.py
+@@ -52,7 +52,8 @@ class V17MediaSource(unittest.TestCase):
+   self.assertIn('Only on this device. No subscription was sent.',M)
+   self.assertIn('LarpPremiumPreviewNotice()',C)
+   body=between(C,'- (void)showPreviewBurst {','- (void)discard {')
+-  self.assertIn('!LarpPremiumPreviewMonths(_layout.gift)',body)
++  self.assertIn('_burstDone',body)
++  self.assertNotIn('!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed]',body)
+   self.assertIn('! [self animationAllowed]'.replace('! ','!'),body)
+   self.assertIn('lowPowerModeEnabled',body)
+   self.assertIn('burst.birthRate = 0',body)
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 5507030..1f046ed 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -98,6 +98,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("ExteriaGiftSparklePath",card)
+   self.assertIn("_plainGradient",card)
+   self.assertIn("adjustsFontSizeToFitWidth=NO",C)
++  self.assertNotIn("larpPremiumArt",C)
++  self.assertIn("finishSelectionToRecipientChat",C)
++  self.assertIn("_burstDone",card)
++  self.assertNotIn("!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed] || _previewBurst",card)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")

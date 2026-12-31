@@ -1,0 +1,158 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 3a1fc93..8ca21bf 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -8170,7 +8170,7 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+     for (NSInteger side = 0; side < 2; ++side) {
+         CGPoint origin = CGPointMake(side == 0 ? -16 : width + 16, height * 0.52);
+         CGFloat inward = side == 0 ? 1 : -1;
+-        for (NSInteger i = 0; i < 24; ++i) {
++        for (NSInteger i = 0; i < 44; ++i) {
+             UILabel *piece = [[[UILabel alloc] initWithFrame:CGRectMake(0,0,18,20)] autorelease];
+             piece.text = i%3 == 0 ? @"★" : (i%3 == 1 ? @"●" : @"▰");
+             piece.textColor = [UIColor colorWithHue:(i%9)/9.0 saturation:0.85 brightness:1 alpha:1];
+@@ -8184,18 +8184,20 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+             CGPoint apex = CGPointMake(origin.x + inward * (width * (0.20 + 0.045 * (i % 5))), origin.y - height * (0.15 + 0.03 * (i % 6)));
+             CGPoint landing = CGPointMake(apex.x + inward * width * (0.06 + 0.02 * (i % 4)), height + 18);
+             CFTimeInterval phase1 = 0.42 + 0.05 * (i % 4);
+-            CFTimeInterval phase2 = 1.05 + 0.07 * (i % 6);
++            CFTimeInterval phase2 = 2.30 + 0.13 * (i % 7);
+             CFTimeInterval total = phase1 + phase2;
+-            [UIView animateKeyframesWithDuration:total delay:0.03 * (i % 5) options:UIViewAnimationOptionAllowUserInteraction animations:^{
++            [UIView animateKeyframesWithDuration:total delay:0.035 * (i % 9) options:UIViewAnimationOptionAllowUserInteraction animations:^{
+                 [UIView addKeyframeWithRelativeStartTime:0 relativeDuration:phase1 / total animations:^{
+                     piece.center = apex;
+                     piece.alpha = 1;
+                     piece.transform = CGAffineTransformMakeRotation(inward * 1.4);
+                 }];
+                 [UIView addKeyframeWithRelativeStartTime:phase1 / total relativeDuration:phase2 / total animations:^{
++                    /* the fall stays lit all the way down and off the
++                       bottom edge instead of vanishing halfway */
+                     piece.center = landing;
+-                    piece.alpha = 0;
+-                    piece.transform = CGAffineTransformMakeRotation(inward * 3.6);
++                    piece.alpha = 1;
++                    piece.transform = CGAffineTransformMakeRotation(inward * 5.2);
+                 }];
+             } completion:^(BOOL finished) {
+                 (void)finished;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 7f6c8ea..1496d18 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -130,6 +130,15 @@ enum { LarpOwnedGiftPageCap = 64 };
+     glowLayer.frame = glow.bounds;
+     [glow.layer addSublayer:glowLayer];
+     [canvas addSubview:glow];
++    /* small stars swim behind the card, like the reference premium sheet */
++    id starfield = [[[NSClassFromString(@"LarpRecipientParticleField") alloc] initWithFrame:canvas.bounds] autorelease];
++    if (starfield) {
++        UIView *stars = (UIView *)starfield;
++        stars.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
++        stars.userInteractionEnabled = NO;
++        [starfield setFieldVisible:YES];
++        [canvas addSubview:stars];
++    }
+     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+     close.frame = CGRectMake(12,12,44,44);
+     close.tintColor = UIColor.whiteColor;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index d719793..b6fce2e 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -58,6 +58,7 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+ 
+ @interface ExteriaGiftDetailController (PopupClosing)
+ - (void)popupWillClose;
++- (void)popupMoreTapped;
+ - (BOOL)popupCanClose;
+ - (CGFloat)listingIdealHeightForWidth:(CGFloat)width;
+ @end
+@@ -120,8 +121,27 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+     [_card addSubview:_navigation.view];
+     [_navigation didMoveToParentViewController:self];
+     if (ExteriaThemeIsApple() && !_detail.larpListing) {
+-        _grabber=[[UIView alloc] init]; _grabber.backgroundColor=[UIColor colorWithWhite:ExteriaThemeIsDark()?1:0 alpha:.34];
+-        _grabber.layer.cornerRadius=2; _grabber.userInteractionEnabled=NO; [_card addSubview:_grabber];
++        /* the reference sheet carries its own X and menu on the card, with
++           no screen bar above the gift (a listing detail draws its own) */
++        UIView *screenHeader = [_detail.view viewWithTag:778];
++        screenHeader.hidden = YES;
++        UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
++        close.frame = CGRectMake(14, 14, 36, 36);
++        close.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
++        close.layer.cornerRadius = 18;
++        close.tintColor = [UIColor whiteColor];
++        [close setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
++        [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
++        [_card addSubview:close];
++        UIButton *more = [UIButton buttonWithType:UIButtonTypeSystem];
++        more.frame = CGRectMake(0, 14, 36, 36);
++        more.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
++        more.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
++        more.layer.cornerRadius = 18;
++        more.tintColor = [UIColor whiteColor];
++        [more setImage:[UIImage systemImageNamed:@"ellipsis"] forState:UIControlStateNormal];
++        [more addTarget:_detail action:@selector(popupMoreTapped) forControlEvents:UIControlEventTouchUpInside];
++        [_card addSubview:more];
+     }
+ }
+ 
+@@ -139,7 +159,7 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+     /* Keep a readable, scrolling detail sheet on portrait, and the full
+        available space when landscape/accessibility requires it. */
+     CGFloat height = apple && _detail.larpListing ? MIN(available, [_detail listingIdealHeightForWidth:width])
+-        : (apple ? MIN(available, MIN(720, MAX(480, available * .88))) : MIN(available, 700));
++        : (apple ? MIN(available, MIN(720, MAX(480, available * .94))) : MIN(available, 700));
+     CGAffineTransform held = _card.transform;
+     _card.transform = CGAffineTransformIdentity;
+     _card.frame = CGRectMake(floor((size.width + safe.left - safe.right - width) / 2), bottom - height, width, height);
+@@ -1423,6 +1443,23 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     if (_popupCloseHandler) _popupCloseHandler();
+ }
+ 
++/* the sheet's menu repeats the gift's own actions, like the reference */
++- (void)popupMoreTapped {
++    UIAlertController *menu = [UIAlertController alertControllerWithTitle:nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
++    for (UIButton *button in _buttons) {
++        NSString *titleText = [button currentTitle];
++        if (!titleText.length) continue;
++        [menu addAction:[UIAlertAction actionWithTitle:titleText style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
++            (void)action;
++            [button sendActionsForControlEvents:UIControlEventTouchUpInside];
++        }]];
++    }
++    [menu addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"picker.cancel", nil) style:UIAlertActionStyleCancel handler:nil]];
++    menu.popoverPresentationController.sourceView = self.view;
++    menu.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, 0, 1, 1);
++    [self presentViewController:menu animated:YES completion:nil];
++}
++
+ - (BOOL)popupCanClose { return !_working; }
+ 
+ - (id)initWithSession:(ExteriaSession *)session gift:(ExteriaSavedGift *)gift mine:(BOOL)mine avatars:(ExteriaAvatarCache *)avatars
+diff --git a/app/features/gifts/exteria_gift_screen.m b/app/features/gifts/exteria_gift_screen.m
+index cc2e6da..ac7f956 100644
+--- a/app/features/gifts/exteria_gift_screen.m
++++ b/app/features/gifts/exteria_gift_screen.m
+@@ -347,6 +347,7 @@ void ExteriaGiftAlert(NSString *title, NSString *message) {
+     }
+     _header = ExteriaThemeIsApple() ? [[ExteriaGiftHeader alloc] init] : [[UIView alloc] init];
+     _header.backgroundColor = _clearBar ? [UIColor clearColor] : ExteriaColorBar();
++    _header.tag = 778;
+     [root addSubview:_header];
+     _headerLine = [[UIView alloc] init];
+     _headerLine.backgroundColor = ExteriaColorHairline();
+diff --git a/tests/python/test_v19_listing_detail_source.py b/tests/python/test_v19_listing_detail_source.py
+index 49ed9e1..28d351b 100644
+--- a/tests/python/test_v19_listing_detail_source.py
++++ b/tests/python/test_v19_listing_detail_source.py
+@@ -43,6 +43,8 @@ class ListingDetail(unittest.TestCase):
+         self.assertIn("listingFakeBuyable", footer)
+     def test_apples_listing_owns_semantic_glass_controls(self):
+         self.assertIn("if (ExteriaThemeIsApple() && !_detail.larpListing)", D)
++        self.assertIn("viewWithTag:778", D)
++        self.assertIn("popupMoreTapped", D)
+         self.assertIn("ExteriaAppleChromeSurface(button, 22)", D)
+         self.assertIn("ExteriaSymbolClose",D)
+         self.assertIn("ExteriaSymbolEllipsis",D)

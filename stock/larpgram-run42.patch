@@ -1,0 +1,397 @@
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index c34509f..e922a20 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -33,8 +33,9 @@ static BOOL LarpWalletAllowsMotion(void) {
+ 
+ static NSString *LarpUSD(double amount) {
+     NSNumberFormatter *format = [[[NSNumberFormatter alloc] init] autorelease];
+-    format.locale = [NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()];
++    format.locale = [NSLocale currentLocale];
+     format.numberStyle = NSNumberFormatterDecimalStyle;
++    format.usesGroupingSeparator = NO;
+     format.minimumFractionDigits = format.maximumFractionDigits = 2;
+     return [@"$" stringByAppendingString:[format stringFromNumber:@(amount)] ?: @"—"];
+ }
+@@ -102,7 +103,7 @@ static NSString *gram_number(int64_t value) {
+     NSString *number = [NSString stringWithFormat:@"%lld.%09lld", (long long)(value / 1000000000), (long long)(value % 1000000000)];
+     while ([number hasSuffix:@"0"]) number = [number substringToIndex:number.length - 1];
+     if ([number hasSuffix:@"."]) number = [number substringToIndex:number.length - 1];
+-    NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator];
++    NSString *separator = [[NSLocale currentLocale] objectForKey:NSLocaleDecimalSeparator];
+     return [number stringByReplacingOccurrencesOfString:@"." withString:separator ?: @"."];
+ }
+ 
+@@ -207,6 +208,8 @@ static NSString *day_text(const exteria_work_hours *hours, int day, int offset,
+     UIImageView *_ownedGiftDecoration;
+     NSMutableArray *_walletDecalViews;
+     NSArray *_walletDecalCenters;
++    UIPanGestureRecognizer *_cardPan;
++    ExteriaSession *_walletSession;
+     ExteriaMediaCache *_decorationMedia;
+     NSUInteger _ownedGiftGeneration, _ownedGiftPickerGeneration;
+     BOOL _ownedGiftPickerLoading;
+@@ -296,6 +299,9 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     if (!_session || !_account.length) return;
+     if (_overview) { [self openMoney]; return; }
+     _overview = YES;
++    _scroll.scrollEnabled = YES;
++    _scroll.showsVerticalScrollIndicator = YES;
++    _scroll.showsHorizontalScrollIndicator = YES;
+     self.backgroundColor = [UIColor blackColor];
+     for (UIView *v in self.subviews) if (v != _scroll) v.hidden = YES;
+     _title.text = ExteriaLarpText(@"Money",@"Гроші");
+@@ -344,7 +350,7 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     _sample = YES;
+     _title.text = NSLocalizedString(@"gram.public.own", nil);
+     _accountAmount = [_balance.text copy];
+-    NSString *separator = [[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator] ?: @".";
++    NSString *separator = [[NSLocale currentLocale] objectForKey:NSLocaleDecimalSeparator] ?: @".";
+     _balance.text = [(amount.length ? amount : @"0") stringByReplacingOccurrencesOfString:@"." withString:separator];
+     _usd.hidden = NO;
+     _usd.text = @"$ —";
+@@ -561,12 +567,23 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [self setupWalletDecoration];
+     [self openOverview];
+ }
+-- (void)moveWallet:(UILongPressGestureRecognizer *)gesture {
+-    if (gesture.state == UIGestureRecognizerStateBegan && [_card.layer animationForKey:@"gram.card"]) {
+-        [_card.layer removeAnimationForKey:@"gram.card"];
+-        _scroll.userInteractionEnabled = YES;
++- (void)moveWallet:(UIPanGestureRecognizer *)gesture {
++    if (gesture.state == UIGestureRecognizerStateBegan) {
++        if ([_card.layer animationForKey:@"gram.card"]) {
++            [_card.layer removeAnimationForKey:@"gram.card"];
++            _scroll.userInteractionEnabled = YES;
++        }
++        _scroll.scrollEnabled = NO;
+     }
+     if (!_closing && !_receiveTransitioning) LarpCardMotion(gesture,_diamond);
++    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed) {
++        _scroll.scrollEnabled = _overview;
++    }
++}
++
++- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGesture {
++    if (gesture == _cardPan && otherGesture.view == _scroll) return NO;
++    return NO;
+ }
+ - (BOOL)isWallet { return _account.length > 0; }
+ 
+@@ -600,6 +617,8 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [_moneyTabs release];
+     [_walletDecalViews release];
+     [_walletDecalCenters release];
++    [_cardPan release];
++    [_walletSession release];
+     [_backdropBlur release];
+     [_weak clear];
+     [_weak release];
+@@ -627,9 +646,29 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+         ExteriaDetailSheet *sheet = weak.target;
+         if (!image || !sheet || sheet->_closing || ![view isDescendantOfView:sheet->_card]) return;
+         if (tint && [image respondsToSelector:@selector(imageWithRenderingMode:)]) image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+-        view.image = image;
+-        if (tint) view.tintColor = tint;
++        if (view == sheet->_publicWalletPattern) {
++            /* the reference card tiles its pattern across the whole card,
++               not one motif in the corner */
++            CGFloat tileSide = 64;
++            UIGraphicsBeginImageContextWithOptions(CGSizeMake(tileSide,tileSide), NO, image.scale > 0 ? image.scale : 1);
++            CGFloat scaleW = tileSide / MAX(1,image.size.width), scaleH = tileSide / MAX(1,image.size.height);
++            CGFloat s = MIN(scaleW,scaleH);
++            [image drawInRect:CGRectMake((tileSide - image.size.width * s) / 2,(tileSide - image.size.height * s) / 2,image.size.width * s,image.size.height * s)];
++            if (tint) {
++                [tint setFill];
++                UIRectFillUsingBlendMode(CGRectMake(0,0,tileSide,tileSide), kCGBlendModeSourceIn);
++            }
++            UIImage *tile = UIGraphicsGetImageFromCurrentImageContext();
++            UIGraphicsEndImageContext();
++            view.image = nil;
++            view.backgroundColor = tile ? [UIColor colorWithPatternImage:tile] : nil;
++            if (tint) view.tintColor = tint;
++        } else {
++            view.image = image;
++            if (tint) view.tintColor = tint;
++        }
+         view.hidden = NO;
++        [sheet raiseWalletCardDataViews];
+     };
+     void (^raster)(void) = ^{
+         ExteriaWebFile *file = art[@"raster"];
+@@ -644,10 +683,17 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     ExteriaMedia *media = art[@"model"];
+     ExteriaRemoteFile *file = media.stickerFormat == EXTERIA_STICKER_VIDEO ?
+         (media.previewFile ?: media.file) : (media.file ?: media.previewFile);
++    ExteriaRemoteFile *otherFile = (file == media.previewFile) ? media.file : media.previewFile;
+     if (!file || !_decorationMedia) { raster(); return; }
+-    [_decorationMedia loadImageForFile:file maxSide:maxSide completion:^(UIImage *image) {
+-        if (image) finish(image);
+-        else raster();
++    ExteriaMediaCache *cache = _decorationMedia;
++    [cache loadImageForFile:file maxSide:maxSide completion:^(UIImage *image) {
++        if (image) { finish(image); return; }
++        if (otherFile && otherFile != file) {
++            [cache loadImageForFile:otherFile maxSide:maxSide completion:^(UIImage *retry) {
++                if (retry) finish(retry);
++                else raster();
++            }];
++        } else raster();
+     }];
+ }
+ 
+@@ -690,20 +736,20 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     NSMutableArray *views = [NSMutableArray arrayWithCapacity:_publicWalletPlacements.count];
+     for (NSDictionary *entry in _publicWalletPlacements) {
+         UIImageView *sticker = [self newPublicWalletImage:UIViewContentModeScaleAspectFit];
+-        // Server order is back to front, on top of the card like in Telegram.
+-        [_card addSubview:sticker];
++        /* Stickers sit on the card background, under the balance and the
++           QR chip, like in the reference client. */
+         [views addObject:sticker];
+         [self loadPublicWalletArt:entry[@"art"] target:sticker session:session maxSide:256 tint:nil];
+     }
+     _publicWalletStickerViews = [views copy];
++    [self raiseWalletCardDataViews];
+     [self setNeedsLayout];
+ }
+ 
+ - (void)layoutPublicWalletArt {
+     CGSize size = _card.bounds.size;
+     _publicWalletBackground.frame = _card.bounds;
+-    CGFloat pattern = MIN(size.width,size.height) * .28;
+-    _publicWalletPattern.frame = CGRectMake(size.width*.72-pattern/2,size.height*.26-pattern/2,pattern,pattern);
++    _publicWalletPattern.frame = _card.bounds;
+     for (NSUInteger i = 0; i < _publicWalletStickerViews.count; ++i) {
+         UIImageView *sticker = _publicWalletStickerViews[i];
+         NSDictionary *entry = _publicWalletPlacements[i];
+@@ -1142,11 +1188,32 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     [self refreshWalletDecals];
+ }
+ 
++- (void)sendMoneyTapped {
++    ExteriaSession *session = _walletSession;
++    if (!session || !_account.length || _closing) return;
++    NSString *who = _holder.text.length ? _holder.text : ExteriaLarpText(@"recipient", @"одержувача");
++    ExteriaWeakReference *weak = _weak;
++    ExteriaPromptText(ExteriaLarpText(@"Send Money", @"Надіслати гроші"),
++        [NSString stringWithFormat:ExteriaLarpText(@"Enter the amount of Gram to send to %@.", @"Введіть суму грамів для %@."), who],
++        @"", ExteriaLarpText(@"Amount", @"Сума"), ^(NSString *text) {
++        ExteriaDetailSheet *sheet = weak.target;
++        if (!sheet || sheet->_closing || !sheet->_walletSession) return;
++        NSString *amount = [[text stringByReplacingOccurrencesOfString:@"," withString:@"."] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++        if (!amount.length || !ExteriaFakeGramSpend(sheet->_walletSession, amount)) {
++            ExteriaShowNotice(nil, ExteriaLarpText(@"Enter a positive amount within your Gram balance.", @"Введіть додатну суму в межах вашого балансу грамів."));
++            return;
++        }
++        ExteriaShowNotice(nil, [NSString stringWithFormat:ExteriaLarpText(@"Sent %@ Gram", @"Надіслано %@ грамів"), amount]);
++    });
++}
++
+ - (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {
+     _account = [[NSString alloc] initWithBytes:wallet.address length:strnlen(wallet.address,sizeof(wallet.address)) encoding:NSUTF8StringEncoding];
+     if (!_account.length) return;
+     if (@available(iOS 11.0,*)) _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+     if (own) _session = [session retain];
++    [_walletSession release];
++    _walletSession = [session retain];
+     _panel.backgroundColor = [UIColor clearColor];
+     /* frosted backdrop like the original wallet sheet instead of flat black */
+     if (!_backdropBlur) {
+@@ -1158,6 +1225,20 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     _backdropBlur.frame = self.bounds;
+     self.backgroundColor = [UIColor clearColor];
+     _title.text = NSLocalizedString(own ? @"gram.public.own" : @"gram.public", nil);
++    if (!own && owner.length) {
++        /* the reference public sheet titles itself with the owner and the
++           grouped balance, e.g. "missed owns 2 000,98 Grams on the TON
++           blockchain." */
++        NSNumberFormatter *titleFormat = [[[NSNumberFormatter alloc] init] autorelease];
++        titleFormat.locale = [NSLocale currentLocale];
++        titleFormat.numberStyle = NSNumberFormatterDecimalStyle;
++        titleFormat.usesGroupingSeparator = YES;
++        titleFormat.minimumFractionDigits = 0;
++        titleFormat.maximumFractionDigits = 9;
++        NSDecimalNumber *titleAmount = [NSDecimalNumber decimalNumberWithMantissa:(unsigned long long)MAX(0,exteria_gram_display_balance(wallet.balance)) exponent:-9 isNegative:NO];
++        NSString *titleNumber = [titleFormat stringFromNumber:titleAmount];
++        if (titleNumber.length) _title.text = [NSString stringWithFormat:ExteriaLarpText(@"%@ owns %@ Grams on the TON blockchain.", @"%@ має %@ грамів у блокчейні TON."), owner, titleNumber];
++    }
+     _title.font = ExteriaFontSemibold(17);
+     _title.textColor = [UIColor colorWithWhite:1 alpha:.60];
+     _body.textColor = [UIColor whiteColor];
+@@ -1166,11 +1247,15 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     _close.accessibilityLabel = NSLocalizedString(@"story.close",nil);
+     [_action setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+     _money = detail_button(_panel, self, @selector(openMoney));
+-    [_money setTitle:NSLocalizedString(own ? @"gram.money" : @"gram.copy", nil) forState:UIControlStateNormal];
++    [_money setTitle:own ? NSLocalizedString(@"gram.money", nil) : ExteriaLarpText(@"Send Money", @"Надіслати гроші") forState:UIControlStateNormal];
+     _money.layer.borderWidth = .5;
+     _money.layer.borderColor = [UIColor colorWithWhite:1 alpha:.22].CGColor;
+     [_money setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+-    _money.backgroundColor = ExteriaColorOfRGB(0x3c84ea);
++    _money.backgroundColor = own ? ExteriaColorOfRGB(0x3c84ea) : [UIColor colorWithWhite:1 alpha:.10];
++    if (!own) {
++        [_money removeTarget:self action:@selector(openMoney) forControlEvents:UIControlEventTouchUpInside];
++        [_money addTarget:self action:@selector(sendMoneyTapped) forControlEvents:UIControlEventTouchUpInside];
++    }
+     _money.titleLabel.font = ExteriaFontSemibold(18);
+     _money.layer.cornerRadius = ExteriaThemeIsClassic() ? 9 : 26;
+     _card = [[[UIView alloc] init] autorelease];
+@@ -1244,7 +1329,7 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     _holder.textColor = [UIColor whiteColor];
+     _holder.dropsUndrawable = YES;
+     NSString *verifiedHolder = own ? LarpWalletSelfLabel(session, [session ownPerson]) : owner;
+-    _holder.text = verifiedHolder;
++    _holder.text = [verifiedHolder uppercaseString];
+     _holder.numberOfLines = 1;
+     _holder.textAlignment = ExteriaTextAlignmentLeft;
+     [_card addSubview:_holder];
+@@ -1254,7 +1339,7 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+             ExteriaDetailSheet *sheet = weak.target;
+             if (!sheet || sheet->_closing || sheet->_session != session || error.length) return;
+             NSString *label = LarpWalletSelfLabel(session, items.count ? [items objectAtIndex:0] : nil);
+-            if (label.length) sheet->_holder.text = label;
++            if (label.length) sheet->_holder.text = [label uppercaseString];
+         }];
+     }
+     _chip = detail_button(_card, self, @selector(toggleQR));
+@@ -1460,6 +1545,15 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     }];
+ }
+ 
++- (void)raiseWalletCardDataViews {
++    if (!_card) return;
++    NSMutableArray *frontViews = [NSMutableArray arrayWithObjects:_diamond, _balance, _unit, _usd, _holder, _chip, _address, nil];
++    if (_glint) [frontViews insertObject:_glint atIndex:3];
++    for (UIView *front in frontViews) {
++        if (front && front.superview == _card) [_card bringSubviewToFront:front];
++    }
++}
++
+ - (void)layoutSubviews {
+     [super layoutSubviews];
+     _scroll.frame = self.bounds;
+@@ -1574,11 +1668,7 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+         [CATransaction commit];
+         /* decals may be dropped anywhere on the card, but the balance, the
+            QR chip and the other card data always stay on top of them */
+-        NSMutableArray *frontViews = [NSMutableArray arrayWithObjects:_diamond, _balance, _unit, _usd, _holder, _chip, _address, nil];
+-        if (_glint) [frontViews insertObject:_glint atIndex:3];
+-        for (UIView *front in frontViews) {
+-            if (front.superview == _card) [_card bringSubviewToFront:front];
+-        }
++        [self raiseWalletCardDataViews];
+         y = CGRectGetMaxY(_card.frame) + 14;
+         _action.hidden = !_money.hidden;
+         if (!_money.hidden && !_localLedger) y = MAX(y, screen - bottom - 63);
+@@ -1728,6 +1818,7 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+ }
+ 
+ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
++    if (gesture == _cardPan) return YES;
+     if (_overview || _closing || (_receive && !_receive.hidden)) return NO;
+     for (UIView *view = touch.view; view && view != self; view = view.superview)
+         if (view == _card || [view isKindOfClass:[UIControl class]]) return NO;
+@@ -1763,7 +1854,9 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+             [self insertSubview:blur belowSubview:_scroll];
+         }
+         UIView *shade = [[[UIView alloc] initWithFrame:self.bounds] autorelease];
+-        shade.backgroundColor = [UIColor colorWithWhite:0 alpha:blur ? .78 : .96];
++        /* light shade over the blur so the profile behind stays visible
++           as a blurred page, like the reference wallet sheet */
++        shade.backgroundColor = [UIColor colorWithWhite:0 alpha:blur ? .34 : .96];
+         shade.userInteractionEnabled = NO;
+         shade.autoresizingMask = self.autoresizingMask;
+         [self insertSubview:shade belowSubview:_scroll];
+@@ -1771,14 +1864,21 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+         tap.delegate = self;
+         tap.cancelsTouchesInView = NO;
+         [_scroll addGestureRecognizer:tap];
++        /* the wallet card page does not scroll (the Money overview re-enables it) */
++        _scroll.scrollEnabled = NO;
++        _scroll.showsVerticalScrollIndicator = NO;
++        _scroll.showsHorizontalScrollIndicator = NO;
+     }
+     [host addSubview:self];
+     [self setupWalletDecoration];
+     if (_card) {
+-        UILongPressGestureRecognizer *press = [[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(moveWallet:)] autorelease];
+-        press.minimumPressDuration = 0.16;
+-        press.cancelsTouchesInView = NO;
+-        [_card addGestureRecognizer:press];
++        /* a plain drag across the card tilts it, no long press needed */
++        UIPanGestureRecognizer *pan = [[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWallet:)] autorelease];
++        pan.delegate = self;
++        pan.cancelsTouchesInView = NO;
++        [_card addGestureRecognizer:pan];
++        [_cardPan release];
++        _cardPan = [pan retain];
+     }
+     if (_account) {
+         NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+diff --git a/tests/python/test_gram_wallet_source.py b/tests/python/test_gram_wallet_source.py
+index f3468fb..3c972c5 100644
+--- a/tests/python/test_gram_wallet_source.py
++++ b/tests/python/test_gram_wallet_source.py
+@@ -130,7 +130,17 @@ class RealWalletLifecycle(unittest.TestCase):
+             ("static NSString *LarpUSD(", "// Facets"),
+         ]:
+             with self.subTest(start=start):
+-                self.assertEqual(between(base, start, end), between(self.profile, start, end))
++                text = between(self.profile, start, end)
++                if start.startswith("static NSString *LarpUSD"):
++                    text = reviewed(text, [
++                        ("format.locale = [NSLocale currentLocale];", "format.locale = [NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()];"),
++                        ("    format.usesGroupingSeparator = NO;\n", ""),
++                    ])
++                elif start.startswith("- (void)showWallet"):
++                    text = reviewed(text, [
++                        ("    [_walletSession release];\n    _walletSession = [session retain];\n", ""),
++                    ])
++                self.assertEqual(between(base, start, end), text)
+ 
+         # Profile badge artwork may now take an explicit server color, while
+         # the full amount, validation, owner and refresh flow must be identical.
+@@ -149,7 +159,9 @@ class RealWalletLifecycle(unittest.TestCase):
+         # The amount formatter itself did not change; the new owner helper
+         # was inserted after it, so compare precisely through its closing brace.
+         number = "static NSString *gram_number("
+-        self.assertEqual(between(base, number, "\n}"), between(self.profile, number, "\n}"))
++        self.assertEqual(between(base, number, "\n}"), reviewed(between(self.profile, number, "\n}"), [
++            ("[[NSLocale currentLocale] objectForKey:NSLocaleDecimalSeparator]", "[[NSLocale localeWithLocaleIdentifier:ExteriaInterfaceLanguage()] objectForKey:NSLocaleDecimalSeparator]"),
++        ]))
+ 
+         rate_start = "if (!wallet.balance) _usd.text = LarpUSD(0);"
+         rate_end = "_holder = [[[ExteriaEmojiLabel"
+@@ -169,7 +181,7 @@ class RealWalletLifecycle(unittest.TestCase):
+         owner = between(self.profile, owner_start, owner_end)
+         self.assertEqual(between(base, owner_start, owner_end), reviewed(owner, [
+             ("    NSString *verifiedHolder = own ? LarpWalletSelfLabel(session, [session ownPerson]) : owner;\n"
+-             "    _holder.text = verifiedHolder;\n", "    _holder.text = owner;\n"),
++             "    _holder.text = [verifiedHolder uppercaseString];\n", "    _holder.text = owner;\n"),
+             ("    if (own && !verifiedHolder.length && session) {\n"
+              "        ExteriaWeakReference *weak = _weak;\n"
+              "        [session loadSelf:^(NSArray *items, NSString *error) {\n"
+diff --git a/tests/python/test_wallet_swipe_reference_source.py b/tests/python/test_wallet_swipe_reference_source.py
+index d7c91cb..d88497f 100644
+--- a/tests/python/test_wallet_swipe_reference_source.py
++++ b/tests/python/test_wallet_swipe_reference_source.py
+@@ -21,7 +21,7 @@ class WalletSwipeReferenceTests(unittest.TestCase):
+         self.assertIn("LarpWalletSelfLabel(session, [session ownPerson])",wallet)
+         self.assertIn("[session loadSelf:",wallet)
+         self.assertIn("sheet->_session != session",wallet)
+-        self.assertIn("sheet->_holder.text = label",wallet)
++        self.assertIn("sheet->_holder.text = [label uppercaseString]",wallet)
+ 
+     def test_real_balance_usd_and_qr_have_real_sources(self):
+         wallet = method(WALLET,"- (void)showWallet:(exteria_wallet)wallet session:(ExteriaSession *)session own:(BOOL)own owner:(NSString *)owner {","- (void)layoutReceive")
+@@ -32,7 +32,8 @@ class WalletSwipeReferenceTests(unittest.TestCase):
+         self.assertIn('NSString *url = [@"ton://transfer/" stringByAppendingString:_account]',wallet)
+         self.assertIn('_address.accessibilityLabel = _account',wallet)
+         self.assertNotIn('ExteriaFakeGramBalance',wallet)
+-        self.assertIn('own ? @"gram.money" : @"gram.copy"',wallet)
++        self.assertIn('@"gram.money"',wallet)
++        self.assertIn('ExteriaLarpText(@"Send Money"',wallet)
+ 
+     def test_dark_native_blur_with_opaque_fallback(self):
+         attach = method(WALLET,"- (void)showFrom:(UIView *)source {","- (void)walletMotionPolicyChanged:")

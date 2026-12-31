@@ -1,0 +1,416 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 9a7ef57..44bf086 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -8163,20 +8163,56 @@ static NSDate *ExteriaReminderDate(NSUInteger choice) {
+ - (void)celebrateGift {
+     if (!self.view.window || ExteriaReduceMotionEnabled() || !ExteriaLiteSmoothTransitions()) return;
+     UIView *host = self.view;
+-    for (NSInteger i = 0; i < 34; ++i) {
+-        UILabel *piece = [[[UILabel alloc] initWithFrame:CGRectMake(0,0,18,20)] autorelease];
+-        piece.text = i%3 == 0 ? @"★" : (i%3 == 1 ? @"●" : @"▰");
+-        piece.textColor = [UIColor colorWithHue:(i%9)/9.0 saturation:0.75 brightness:1 alpha:1];
+-        piece.font = ExteriaFontBold(10 + i%7);
+-        piece.backgroundColor = [UIColor clearColor];
+-        piece.userInteractionEnabled = NO;
+-        piece.isAccessibilityElement = NO;
+-        piece.center = CGPointMake(arc4random_uniform(MAX(1,(uint32_t)host.bounds.size.width)), -12);
+-        [host addSubview:piece];
+-        [UIView animateWithDuration:1.2 + 0.1*(i%6) delay:0.025*(i%13) options:UIViewAnimationOptionCurveEaseIn animations:^{
+-            piece.center = CGPointMake(piece.center.x + (CGFloat)(i%7)*17-50, host.bounds.size.height+18);
+-            piece.transform = CGAffineTransformMakeRotation(i%2 ? 2.9 : -2.9);
+-        } completion:^(BOOL finished) { [piece removeFromSuperview]; }];
++    CGFloat width = host.bounds.size.width, height = host.bounds.size.height;
++    if (width < 40 || height < 80) return;
++    /* two poppers hide at the left and right edges at half height and shoot
++       their confetti diagonally in and up, then it rains down */
++    for (NSInteger side = 0; side < 2; ++side) {
++        CGPoint origin = CGPointMake(side == 0 ? -6 : width + 6, height * 0.52);
++        CGFloat inward = side == 0 ? 1 : -1;
++        for (NSInteger i = 0; i < 22; ++i) {
++            UILabel *piece = [[[UILabel alloc] initWithFrame:CGRectMake(0,0,18,20)] autorelease];
++            piece.text = i%3 == 0 ? @"★" : (i%3 == 1 ? @"●" : @"▰");
++            piece.textColor = [UIColor colorWithHue:(i%9)/9.0 saturation:0.85 brightness:1 alpha:1];
++            piece.font = ExteriaFontBold(10 + i%7);
++            piece.backgroundColor = [UIColor clearColor];
++            piece.userInteractionEnabled = NO;
++            piece.isAccessibilityElement = NO;
++            piece.center = origin;
++            piece.alpha = 0;
++            [host addSubview:piece];
++            CGFloat spread = 0.55 + (i % 7) * 0.11;
++            CGFloat apexX = origin.x + inward * (width * (0.22 + 0.05 * (i % 5)));
++            CGFloat apexY = origin.y - height * (0.16 + 0.035 * (i % 6));
++            CGFloat endX = apexX + inward * width * 0.16 * spread;
++            CGPoint mid = CGPointMake((origin.x + apexX) / 2, MIN(origin.y, apexY) - 24);
++            UIBezierPath *path = [UIBezierPath bezierPath];
++            [path moveToPoint:origin];
++            [path addQuadCurveToPoint:CGPointMake(endX, height + 18) controlPoint:mid];
++            CAKeyframeAnimation *flight = [CAKeyframeAnimation animationWithKeyPath:@"position"];
++            flight.path = path.CGPath;
++            flight.duration = 1.35 + 0.09 * (i % 6);
++            flight.beginTime = CACurrentMediaTime() + 0.02 * (i % 5);
++            flight.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
++            CAKeyframeAnimation *spin = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
++            spin.values = @[@0, @(inward * (1.6 + 0.3 * (i % 4))), @(inward * 3.4)];
++            spin.duration = flight.duration;
++            spin.beginTime = flight.beginTime;
++            CAKeyframeAnimation *fade = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
++            fade.values = @[@0, @1, @1, @0];
++            fade.keyTimes = @[@0, @0.08, @0.75, @1];
++            fade.duration = flight.duration;
++            fade.beginTime = flight.beginTime;
++            CAAnimationGroup *group = [CAAnimationGroup animation];
++            group.animations = @[flight, spin, fade];
++            group.duration = flight.duration + flight.beginTime - CACurrentMediaTime();
++            group.removedOnCompletion = NO;
++            group.fillMode = kCAFillModeForwards;
++            [piece.layer addAnimation:group forKey:@"giftConfetti"];
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((flight.duration + 0.15 + flight.beginTime - CACurrentMediaTime()) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++                [piece removeFromSuperview];
++            });
++        }
+     }
+ }
+ 
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index a9f9b20..9d903d1 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -404,12 +404,20 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat cap=LARP_MARKET_RIBBON_OVERHANG, w=size.width-cap;
+     CGFloat reach=larp_market_ribbon_reach(w), belt=larp_market_ribbon_belt(reach), x=w-reach;
+     if(w<=0||belt<4) return;
+-    /* one flat slab in this gift's own hue, no bevel, no edge lines */
++    /* frosted glass slab in this gift's own hue: lighter than the tile so it
++       never melts into the backdrop, translucent over the live blur material
++       below the ink so it reads volumetric, with no bevel or edge lines */
+     UIBezierPath *face=ExteriaRaisedRibbonFace(size);
+     if (!face) return;
++    BOOL glass = _ribbonMaterial && !_ribbonMaterial.hidden;
+     CGFloat fill[4];
+-    ExteriaBlend([self ribbonBaseColor],0x000000,0.12,fill);
+-    CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1);
++    if (glass) {
++        ExteriaBlend([self ribbonBaseColor],0xffffff,0.28,fill);
++        CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42);
++    } else {
++        ExteriaBlend([self ribbonBaseColor],0xffffff,0.16,fill);
++        CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1);
++    }
+     CGContextAddPath(ctx,face.CGPath); CGContextFillPath(ctx);
+     CGContextSaveGState(ctx);
+     CGFloat centerX=(2*x+belt+2*size.width)/4, centerY=(2*reach-belt)/4;
+@@ -435,7 +443,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat w = size.width, reach = MIN(76,w*0.52), thick=MIN(30,reach*0.40);
+     CGFloat c0 = w - reach, c1 = c0 + thick;
+     CGFloat shade[4];
+-    ExteriaBlend([self ribbonBaseColor], 0x000000, 0.24, shade);
++    ExteriaBlend([self ribbonBaseColor], 0xffffff, 0.18, shade);
+     CGContextSaveGState(context);
+     UIBezierPath *band = [UIBezierPath bezierPath];
+     [band moveToPoint:CGPointMake(c0,0)];
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 2b02c79..878a767 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -27,12 +27,18 @@
+ #import <QuartzCore/QuartzCore.h>
+ #import "exteria_avatar_cache.h"
+ #import "exteria_lottie_view.h"
++#import "exteria_lottie.h"
+ #import "exteria_image_decoder.h"
+ #import "exteria_media_cache.h"
+ #import "exteria_remote_file.h"
+ #import "exteria_session_profile.h"
+ #import "exteria_lite_mode.h"
+ #import "exteria_apple_surface.h"
++#import "exteria_chat_controller.h"
++
++@interface ExteriaChatController (LarpGiftCelebration)
++- (void)celebrateGift;
++@end
+ 
+ extern UIImage *LarpPremiumBox(NSInteger months);
+ static UIColor *LarpPremiumHueColor(NSInteger months, CGFloat alpha);
+@@ -967,9 +973,44 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ }
+ 
+ /* after gifting to somebody else the sheet closes straight into that chat,
+-   where the gift lands with its burst, instead of staying in the catalog */
++   where the gift lands with its burst, instead of staying in the catalog;
++   a gift bought for yourself lands in Saved Messages the same way */
++- (void)finishSelectionToSavedMessages {
++    if (!_dialog || !_dialog.saved) return;
++    ExteriaWeakReference *weak = _menuOwner;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++        ExteriaGiftCatalogController *owner = weak.target;
++        if (!owner) return;
++        if (owner->_sentHandler) owner->_sentHandler();
++        UINavigationController *nav = owner.navigationController;
++        ExteriaDialog *saved = [ExteriaDialog savedMessagesOfUserId:[ExteriaSession accountIdInDirectory:owner.session.directory]];
++        if (!saved) return;
++        for (UIViewController *vc in nav.viewControllers) {
++            if ([vc isKindOfClass:[ExteriaChatController class]] && [(ExteriaChatController *)vc showsDialog:saved]) {
++                [nav popToViewController:vc animated:YES];
++                return;
++            }
++        }
++        if (nav && nav.presentingViewController) {
++            /* the catalog is a presented sheet over the Saved chat already */
++            [nav dismissViewControllerAnimated:YES completion:nil];
++            return;
++        }
++        if (nav) {
++            if ([nav.viewControllers indexOfObject:owner] != NSNotFound) [nav popToViewController:owner animated:NO];
++            ExteriaChatController *chat = [[[ExteriaChatController alloc] initWithSession:owner.session dialog:saved avatars:owner.avatars media:owner.media stickers:nil] autorelease];
++            [nav pushViewController:chat animated:YES];
++            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++                if (chat.view.window) [chat celebrateGift];
++            });
++        }
++    });
++}
++
+ - (void)finishSelectionToRecipientChat {
+-    if (!_dialog || _dialog.saved || _dialog.peerId <= 0) return;
++    if (!_dialog) return;
++    if (_dialog.saved) { [self finishSelectionToSavedMessages]; return; }
++    if (_dialog.peerId <= 0) return;
+     ExteriaWeakReference *weak = _menuOwner;
+     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+         [(ExteriaGiftCatalogController *)weak.target finishSelection];
+@@ -1687,16 +1728,41 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             icon.image = symbol ? [ready imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : ready;
+             continue;
+         }
++        void (^applyIcon)(UIImage *) = ^(UIImage *image) {
++            dispatch_async(dispatch_get_main_queue(), ^{
++                ExteriaGiftCatalogController *owner = weak.target;
++                if (!owner || generation != owner->_pickerGeneration || !owner->_overlay || !image) return;
++                icon.image = symbol ? [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : image;
++            });
++        };
++        void (^renderFile)(ExteriaRemoteFile *) = ^(ExteriaRemoteFile *remote) {
++            if (!remote) return;
++            [self.media loadDataForFile:remote completion:^(NSData *data) {
++                if (!data.length) return;
++                ExteriaLottie *animation = [ExteriaLottie animationWithPackedData:data key:remote.key];
++                if (animation) {
++                    [animation renderStillAtSide:72 completion:^(CGImageRef frame) {
++                        applyIcon(frame ? [UIImage imageWithCGImage:frame] : nil);
++                        [animation invalidate];
++                    }];
++                } else {
++                    applyIcon(ExteriaDecodeImage(data, 72));
++                }
++            }];
++        };
+         [self.media loadImageForFile:source maxSide:72 completion:^(UIImage *image) {
++            if (image) { applyIcon(image); return; }
+             ExteriaGiftCatalogController *owner = weak.target;
+             if (!owner || generation != owner->_pickerGeneration || !owner->_overlay) return;
+-            if (image) icon.image = symbol ? [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : image;
+-            else if (file && ![file.key isEqualToString:source.key]) {
++            /* a failed first attempt must not block the icon forever */
++            [owner->_pickerRequested removeObject:name];
++            if (file && ![file.key isEqualToString:source.key]) {
+                 [owner.media loadImageForFile:file maxSide:72 completion:^(UIImage *still) {
+-                    ExteriaGiftCatalogController *live = weak.target;
+-                    if (!live || generation != live->_pickerGeneration || !live->_overlay || !still) return;
+-                    icon.image = symbol ? [still imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate] : still;
++                    if (still) applyIcon(still);
++                    else renderFile(file);
+                 }];
++            } else {
++                renderFile(source);
+             }
+         }];
+     }
+@@ -1786,6 +1852,14 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+     }
+     _values.contentSize = CGSizeMake(_values.bounds.size.width,y+6);
+     [self loadVisiblePickerArtwork];
++    /* once the panel's entrance animation settles, visible rows that were
++       mid-transform on the first pass get their icons too */
++    ExteriaWeakReference *weakAfter = _menuOwner;
++    NSUInteger generationAfter = _pickerGeneration;
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++        ExteriaGiftCatalogController *owner = weakAfter.target;
++        if (owner && generationAfter == owner->_pickerGeneration && owner->_overlay) [owner loadVisiblePickerArtwork];
++    });
+ }
+ 
+ /* Template coin/order symbol; the ink follows the native theme. */
+@@ -1838,11 +1912,10 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         UIButton *chip=(UIButton *)[_chips viewWithTag:51+index];
+         if (!chip || chip.hidden) continue;
+         CGFloat label=ceil([titles[index] sizeWithFont:ExteriaFontSemibold(14)].width);
+-        /* reference chip metrics: the $ glyph is wide, the sort chevrons are
+-           narrow, and all four chips fit the screen instead of cutting the
+-           Symbol chip in half */
++        /* reference chip metrics: content insets 10+10, image padding 4,
++           the $ glyph wide and the sort chevrons narrow, so all four fit */
+         CGFloat icon=index==0&&_sortMode==0?20:(index<4?11:0);
+-        CGFloat width=label+icon+25;
++        CGFloat width=label+icon+24;
+         chip.frame=CGRectMake(x,y,width,LARP_MARKET_FILTER_HEIGHT);
+         x+=width+LARP_MARKET_FILTER_GAP;
+     }
+@@ -1866,7 +1939,8 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         if (!chip) {
+             chip=[UIButton buttonWithType:UIButtonTypeCustom];
+             chip.tag=51+i; chip.titleLabel.font=ExteriaFontSemibold(14); chip.titleLabel.numberOfLines=1;
+-            chip.titleLabel.adjustsFontSizeToFitWidth=NO; chip.titleLabel.minimumScaleFactor=0.76;
++            chip.titleLabel.lineBreakMode=NSLineBreakByClipping;
++            chip.titleLabel.adjustsFontSizeToFitWidth=YES; chip.titleLabel.minimumScaleFactor=0.76;
+             chip.contentEdgeInsets=UIEdgeInsetsMake(0,8,0,8);
+             if (i) [chip addTarget:self action:@selector(chipTapped:) forControlEvents:UIControlEventTouchUpInside];
+             else if (@available(iOS 14.0,*)) {} else [chip addTarget:self action:@selector(legacyMarketPriceTapped:) forControlEvents:UIControlEventTouchUpInside];
+@@ -1886,7 +1960,10 @@ static void LarpStyleMarketChip(UIButton *chip) {
+                 UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+                 config.imagePlacement = i ? NSDirectionalRectEdgeTrailing : NSDirectionalRectEdgeLeading;
+                 config.image = icon;
+-                config.imagePadding = 6;
++                config.imagePadding = 4;
++                /* tight insets, or the default configuration padding squeezes
++                   the title until its last letter wraps underneath */
++                config.contentInsets = NSDirectionalEdgeInsetsMake(0,10,0,10);
+                 config.baseForegroundColor = ExteriaColorTitle();
+                 config.background.backgroundColor = [UIColor clearColor];
+                 config.attributedTitle = [[[NSAttributedString alloc] initWithString:title attributes:@{NSFontAttributeName:ExteriaFontSemibold(14), NSForegroundColorAttributeName:ExteriaColorTitle()}] autorelease];
+@@ -2077,7 +2154,9 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             detail.changedHandler = ^{
+                 ExteriaGiftCatalogController *catalog = weak.target;
+                 if (catalog && catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
+-                [catalog finishSelectionToRecipientChat];
++                /* only a transfer to another person leaves for his chat; in
++                   Saved Messages this detail is wear/pin/sell and stays put */
++                if (catalog && !catalog->_dialog.saved) [catalog finishSelectionToRecipientChat];
+             };
+             /* in somebody else's chat the tap goes straight to Confirm
+                Transfer for that person; only in Saved Messages does the
+@@ -2120,7 +2199,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             if (!market) return;
+             [market performSelector:@selector(goBack) withObject:nil afterDelay:0.25];
+             ExteriaGiftCatalogController *outer = market->_larpParentCatalog.target;
+-            if (outer && market->_dialog && !market->_dialog.saved) [outer finishSelectionToRecipientChat];
++            if (outer && market->_dialog) [outer finishSelectionToRecipientChat];
+         };
+         [detail showInViewController:self];
+         return;
+@@ -2183,7 +2262,9 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             compose.sentHandler = ^{
+                 ExteriaGiftCatalogController *owner = ref.target;
+                 [owner dismissViewControllerAnimated:YES completion:^{
+-                    [(ExteriaGiftCatalogController *)ref.target finishSelection];
++                    ExteriaGiftCatalogController *target = ref.target;
++                    if (target->_dialog && target->_dialog.saved) [target finishSelectionToSavedMessages];
++                    else [target finishSelection];
+                 }];
+             };
+             UINavigationController *form = [[[UINavigationController alloc] initWithRootViewController:compose] autorelease];
+@@ -2198,6 +2279,11 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         }
+     }
+     compose.sentHandler = ^{
++        if (_dialog && _dialog.saved) {
++            /* a gift for yourself lands in Saved Messages */
++            [self finishSelectionToSavedMessages];
++            return;
++        }
+         if (_sentHandler) _sentHandler();
+         /* back to the screen that opened the catalog, past the form and the catalog */
+         NSArray *stack = self.navigationController.viewControllers;
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 1b60c7c..56554fd 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -1136,7 +1136,9 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+         }
+     }
+     [_walletDecalCenters release];
+-    _walletDecalCenters = [[centers copy] autorelease];
++    /* retained copy: an autoreleased copy assigned here dangled after the
++       pool drained and crashed the own wallet card on its next layout */
++    _walletDecalCenters = [centers copy];
+     [self raiseWalletCardDataViews];
+     [self setNeedsLayout];
+ }
+diff --git a/tests/python/test_v17_media_source.py b/tests/python/test_v17_media_source.py
+index 2c2a25d..c8862ef 100644
+--- a/tests/python/test_v17_media_source.py
++++ b/tests/python/test_v17_media_source.py
+@@ -30,7 +30,7 @@ class V17MediaSource(unittest.TestCase):
+  def test_raised_ribbon_is_scoped(self):
+   self.assertIn('_ribbonView.raised = _listing;',V)
+   raised=R[R.index('@implementation ExteriaGiftRibbonView'):]
+-  for x in ('CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)','ExteriaRaisedRibbonFace(size)'):
++  for x in ('CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)','ExteriaRaisedRibbonFace(size)'):
+    self.assertIn(x,raised)
+   draw=raised.split('- (void)drawRaisedRibbon:',1)[1].split('/* a band across',1)[0]
+   for x in ('CGContextSetShadowWithColor','CGContextDrawLinearGradient','CGContextStrokePath'):
+diff --git a/tests/python/test_v19_market_grid_source.py b/tests/python/test_v19_market_grid_source.py
+index 6b7d4ce..e62ffad 100644
+--- a/tests/python/test_v19_market_grid_source.py
++++ b/tests/python/test_v19_market_grid_source.py
+@@ -34,7 +34,7 @@ class V19MarketGrid(unittest.TestCase):
+         for x in ("_gramBadge.hidden = !(_listing && info.gramAmount > 0)","LarpGramDiamond(20)","self.layer.masksToBounds = !_listing",
+                   "LARP_MARKET_RIBBON_OVERHANG","_backdrop.layer.masksToBounds = YES"):
+             self.assertIn(x,self.grid)
+-        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)"):
++        for x in ("if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:","CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)"):
+             self.assertIn(x,self.ribbon)
+     def test_full_screen_from_attachment_sheet(self):
+         method=self.catalog.split("- (void)giftGrid:(ExteriaGiftGridView *)grid didSelectIndex:",1)[1]
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 6580af1..44bbed6 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -97,7 +97,8 @@ class GiftParticles(unittest.TestCase):
+   card=read("app/features/chats/exteria_gift_card.m")
+   self.assertIn("ExteriaGiftSparklePath",card)
+   self.assertIn("_plainGradient",card)
+-  self.assertIn("adjustsFontSizeToFitWidth=NO",C)
++  self.assertIn("adjustsFontSizeToFitWidth=YES",C)
++  self.assertIn("lineBreakMode=NSLineBreakByClipping",C)
+   self.assertIn("larpPremiumArt",C)
+   self.assertIn("image.hidden = YES;",C)
+   self.assertIn("finishSelectionToRecipientChat",C)
+@@ -117,6 +118,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("Gift for %@",item)
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.10, colors)",backdrop)
++  self.assertIn("finishSelectionToSavedMessages",C)
++  self.assertIn("contentInsets = NSDirectionalEdgeInsetsMake(0,10,0,10)",C)
++  self.assertIn("renderFile",C)
++  self.assertIn("_walletDecalCenters = [centers copy];",wallet)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")
+diff --git a/tests/python/test_v21_market_filters_source.py b/tests/python/test_v21_market_filters_source.py
+index dedd7b8..195946e 100644
+--- a/tests/python/test_v21_market_filters_source.py
++++ b/tests/python/test_v21_market_filters_source.py
+@@ -23,7 +23,7 @@ class V21Filters(unittest.TestCase):
+             self.assertIn(x,picker)
+     def test_visible_rows_cached_and_stale_completion_dropped(self):
+         body=self.c.split("- (void)loadVisiblePickerArtwork {",1)[1].split("- (void)refreshPicker",1)[0]
+-        for x in ("CGRectIntersectsRect(view.frame,viewport)","cachedImageForFile:","loadImageForFile:source maxSide:72","loadImageForFile:file maxSide:72","generation != owner->_pickerGeneration","generation != live->_pickerGeneration","UIImageRenderingModeAlwaysTemplate"):
++        for x in ("CGRectIntersectsRect(view.frame,viewport)","cachedImageForFile:","loadImageForFile:source maxSide:72","loadImageForFile:file maxSide:72","generation != owner->_pickerGeneration","renderStillAtSide:72","UIImageRenderingModeAlwaysTemplate"):
+             self.assertIn(x,body)
+         self.assertIn("if (scroll == _values) [self loadVisiblePickerArtwork]",self.c)
+     def test_real_request_unchanged(self):
+diff --git a/tests/python/test_v21_ribbon_material_source.py b/tests/python/test_v21_ribbon_material_source.py
+index 39a773a..e7e7067 100644
+--- a/tests/python/test_v21_ribbon_material_source.py
++++ b/tests/python/test_v21_ribbon_material_source.py
+@@ -12,7 +12,7 @@ class V21Ribbon(unittest.TestCase):
+             self.assertIn(x,self.code)
+     def test_neutral_translucency_and_opaque_fallback(self):
+         # the band is one flat slab now: no bevel gradient, no edge lines
+-        for x in ("CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],1)","ExteriaBlend([self ribbonBaseColor],0x000000,0.12,fill)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
++        for x in ("CGContextSetRGBFillColor(ctx,fill[0],fill[1],fill[2],0.42)","ExteriaBlend([self ribbonBaseColor],0xffffff,0.16,fill)","ExteriaThemeAppleOpaque()","UIAccessibilityIsReduceTransparencyEnabled()"):
+             self.assertIn(x,self.code)
+         raised=self.code.split("- (void)drawRaisedRibbon:",1)[1].split("/* a band across",1)[0]
+         self.assertNotIn("CGGradientCreateWithColorComponents(rgb,colors,stops,5)",raised)

@@ -30,9 +30,6 @@ workflows:
         CM_CLONE_DEPTH: "2"
         CM_RECURSIVE_SUBMODULE_INIT: "false"
       xcode: "26.6"
-    caching:
-      cache_paths:
-        - .bazel-cache
     scripts:
       - name: Build pristine upstream Telegram test IPA
         script: |

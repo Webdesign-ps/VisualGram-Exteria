@@ -1,0 +1,177 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index 4aec507..a323e63 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -345,13 +345,36 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+ - (void)setEdgeColor:(uint32_t)color { _edgeColor = color; [self setNeedsDisplay]; [_raisedInk setNeedsDisplay]; }
+ - (void)setCenterColor:(uint32_t)color { _centerColor = color; [self setNeedsDisplay]; [_raisedInk setNeedsDisplay]; }
+ 
+-/* the band's own hue: the backdrop center pulled toward its edge, so the
+-   ribbon matches this gift's backdrop instead of one shared shade */
++/* the band's own hue: this gift's backdrop pulled toward its edge and its
++   saturation boosted, so the ribbon is the vivid version of its backdrop
++   instead of a washed copy of it */
+ - (uint32_t)ribbonBaseColor {
+-    if (!_centerColor) return _edgeColor;
+-    CGFloat mixed[4];
+-    ExteriaBlend(_centerColor, _edgeColor, 0.35, mixed);
+-    return ((uint32_t)(mixed[0] * 255.0 + 0.5) << 16) | ((uint32_t)(mixed[1] * 255.0 + 0.5) << 8) | (uint32_t)(mixed[2] * 255.0 + 0.5);
++    CGFloat rgb[4];
++    if (_centerColor) ExteriaBlend(_centerColor, _edgeColor, 0.55, rgb);
++    else ExteriaBlend(_edgeColor, _edgeColor, 0, rgb);
++    CGFloat r = rgb[0], g = rgb[1], b = rgb[2];
++    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b)), delta = mx - mn;
++    CGFloat hue = 0;
++    if (delta > 0) {
++        if (mx == r) hue = fmod((g - b) / delta, 6.0);
++        else if (mx == g) hue = (b - r) / delta + 2;
++        else hue = (r - g) / delta + 4;
++        hue *= 60;
++        if (hue < 0) hue += 360;
++    }
++    CGFloat saturation = mx > 0 ? delta / mx : 0;
++    CGFloat value = mx;
++    saturation = MIN(0.95, saturation * 1.35 + 0.08);
++    value = MIN(1, value * 1.06 + 0.02);
++    CGFloat c = value * saturation, x = c * (1 - fabs(fmod(hue / 60.0, 2) - 1)), m = value - c;
++    CGFloat rr = 0, gg = 0, bb = 0;
++    if (hue < 60) { rr = c; gg = x; }
++    else if (hue < 120) { rr = x; gg = c; }
++    else if (hue < 180) { gg = c; bb = x; }
++    else if (hue < 240) { gg = x; bb = c; }
++    else if (hue < 300) { rr = x; bb = c; }
++    else { rr = c; bb = x; }
++    return ((uint32_t)((rr + m) * 255.0 + 0.5) << 16) | ((uint32_t)((gg + m) * 255.0 + 0.5) << 8) | (uint32_t)((bb + m) * 255.0 + 0.5);
+ }
+ - (void)setRaised:(BOOL)raised {
+     if (_raised != raised) { _raised = raised; [self setNeedsLayout]; [self setNeedsDisplay]; }
+@@ -434,7 +457,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat topMidX=x+belt*0.5, rightMidY=reach-belt*0.5;
+     CGFloat dx=size.width-topMidX, dy=rightMidY;
+     CGFloat width=MAX(1,sqrt(dx*dx+dy*dy)-6);
+-    UIFont *font=ExteriaFontSemibold(MIN(12.5,reach*0.22));
++    UIFont *font=ExteriaFontSemibold(MIN(13.5,reach*0.24));
+     while(font.pointSize>8 && [_text sizeWithFont:font].width>width) font=ExteriaFontSemibold(font.pointSize-0.5);
+     [[UIColor whiteColor] setFill];
+     ExteriaDrawStringIn(_text,font,CGRectMake(-width/2,-font.lineHeight/2,width,font.lineHeight),ExteriaStringTailTruncate,ExteriaTextAlignmentCenter);
+@@ -448,7 +471,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGSize size = self.bounds.size;
+     CGContextRef context = UIGraphicsGetCurrentContext();
+     if (_raised) { if (!_raisedInk) [self drawRaisedRibbon:context size:size]; return; }
+-    CGFloat w = size.width, reach = MIN(76,w*0.52), thick=MIN(30,reach*0.40);
++    CGFloat w = size.width, reach = larp_market_ribbon_reach(w), thick=larp_market_ribbon_belt(reach);
+     CGFloat c0 = w - reach, c1 = c0 + thick;
+     CGFloat shade[4];
+     ExteriaBlend([self ribbonBaseColor], 0xffffff, 0.08, shade);
+@@ -465,7 +488,7 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     CGFloat mid = (c0 + c1) / 2;
+     CGContextTranslateCTM(context, (mid + w) / 2, (w - mid) / 2);
+     CGContextRotateCTM(context, (CGFloat)(M_PI / 4));
+-    UIFont *font = ExteriaFontSemibold(MIN(11, reach * 0.175));
++    UIFont *font = ExteriaFontSemibold(MIN(13, reach * 0.22));
+     [[UIColor whiteColor] setFill];
+     CGFloat height = font.lineHeight;
+     ExteriaDrawStringIn(_text, font, CGRectMake(-reach * 0.51, -height / 2, reach * 1.02, height), ExteriaStringTailTruncate, ExteriaTextAlignmentCenter);
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 8a88389..d84045b 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -1602,6 +1602,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             tile.title = nil;
+             tile.caption = nil;
+             tile.starsAmount = gift.resaleFloor;
++            tile.pricePlus = gift.soldOut == NO;
+             tile.ribbon = ExteriaLarpText(@"Resale",@"Продаж");
+             tile.backdropEdge = 0x4cce56;
+             tile.dimmed = NO;
+diff --git a/app/features/gifts/exteria_gift_grid_view.h b/app/features/gifts/exteria_gift_grid_view.h
+index 86b2974..a8e43a2 100644
+--- a/app/features/gifts/exteria_gift_grid_view.h
++++ b/app/features/gifts/exteria_gift_grid_view.h
+@@ -33,12 +33,14 @@
+     NSData *_packedArtwork;
+     NSString *_artworkKey;
+     BOOL _expressive;
+-    BOOL _marketListing, _gramListing;
++    BOOL _marketListing, _gramListing, _pricePlus;
+ }
+ @property (nonatomic, assign) long long gramAmount;
+ /* Only authenticated public resale listings can set the currency mark. */
+ @property (nonatomic, assign) BOOL marketListing;
+ @property (nonatomic, assign) BOOL gramListing;
++/* the price is a floor ("612+"), as on the original collectibles list */
++@property (nonatomic, assign) BOOL pricePlus;
+ @property (nonatomic, retain) ExteriaMedia *sticker;
+ /* a picture of the bundle that is the whole picture of the tile, for a gift the app makes itself */
+ @property (nonatomic, retain) UIImage *localImage;
+diff --git a/app/features/gifts/exteria_gift_grid_view.m b/app/features/gifts/exteria_gift_grid_view.m
+index bcbe59a..29d7c7c 100644
+--- a/app/features/gifts/exteria_gift_grid_view.m
++++ b/app/features/gifts/exteria_gift_grid_view.m
+@@ -36,7 +36,7 @@
+ @synthesize pictureFile = _pictureFile;
+ @synthesize title = _title;
+ @synthesize starsAmount = _starsAmount;
+-@synthesize marketListing = _marketListing, gramListing = _gramListing;
++@synthesize marketListing = _marketListing, gramListing = _gramListing, pricePlus = _pricePlus;
+ @synthesize caption = _caption;
+ @synthesize badge = _badge;
+ @synthesize hasBackdrop = _hasBackdrop;
+@@ -407,8 +407,21 @@ static NSArray *ExteriaGiftFrameKey(NSString *fileKey, CGFloat pixels) {
+     [self discardPriceGlints];
+     if (_sparkling) _title.textColor = [UIColor colorWithRed:1 green:0.78 blue:0.26 alpha:1];
+     _price.image = info.starsAmount > 0 ? ExteriaStarsImage(nil, info.starsAmount, _title.font, _title.textColor) : nil;
++    if (info.pricePlus && info.starsAmount > 0 && _price.image) {
++        /* a floor price wears its plus: 612+ */
++        UIImage *base = _price.image;
++        CGFloat height = base.size.height;
++        CGFloat plusWidth = ceil([@"+" sizeWithFont:_title.font].width) + 1;
++        UIGraphicsBeginImageContextWithOptions(CGSizeMake(base.size.width + plusWidth, height), NO, base.scale > 0 ? base.scale : 1);
++        [base drawAtPoint:CGPointZero];
++        [_title.textColor set];
++        [@"+" drawAtPoint:CGPointMake(base.size.width, (height - _title.font.lineHeight) / 2) withFont:_title.font];
++        _price.image = UIGraphicsGetImageFromCurrentImageContext();
++        UIGraphicsEndImageContext();
++    }
+     if (info.gramAmount > 0) {
+         NSString *value = [NSDecimalNumber decimalNumberWithMantissa:info.gramAmount exponent:-9 isNegative:NO].stringValue;
++        if (info.pricePlus) value = [value stringByAppendingString:@"+"];
+         UIFont *font = ExteriaFontSemibold(13);
+         CGFloat width = ceil([value sizeWithAttributes:@{NSFontAttributeName:font}].width)+19;
+         UIGraphicsBeginImageContextWithOptions(CGSizeMake(width,20),NO,0);
+diff --git a/app/features/gifts/exteria_larp_market_geometry.h b/app/features/gifts/exteria_larp_market_geometry.h
+index 096bf8c..8404759 100644
+--- a/app/features/gifts/exteria_larp_market_geometry.h
++++ b/app/features/gifts/exteria_larp_market_geometry.h
+@@ -6,7 +6,7 @@
+ #define LARP_MARKET_FILTER_EDGE 16.0
+ #define LARP_MARKET_FILTER_HEIGHT 38.0
+ #define LARP_MARKET_FILTER_COUNT 4
+-#define LARP_MARKET_RIBBON_OVERHANG 6.0
++#define LARP_MARKET_RIBBON_OVERHANG 10.0
+ static inline double larp_market_min(double a,double b) { return a < b ? a : b; }
+ static inline double larp_market_max(double a,double b) { return a > b ? a : b; }
+ static inline double larp_market_safe_width(double w) { return w > 0 && w < 100000 ? w : 0; }
+@@ -29,6 +29,6 @@ static inline double larp_market_filter_width(double width,unsigned index,double
+     return larp_market_max(minimum,(double)(int)(room*proportions[index]/332.0+0.5));
+ }
+ static inline double larp_market_gram_badge(double side) { return larp_market_min(25,larp_market_max(0,(double)(int)(larp_market_safe_width(side)*0.21))); }
+-static inline double larp_market_ribbon_reach(double side) { return larp_market_min(76,larp_market_max(0,larp_market_safe_width(side)*0.52)); }
+-static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(30,larp_market_max(0,reach*0.46)); }
++static inline double larp_market_ribbon_reach(double side) { return larp_market_min(86,larp_market_max(0,larp_market_safe_width(side)*0.56)); }
++static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(34,larp_market_max(0,reach*0.50)); }
+ #endif
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 2c04b4f..afaf6f6 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -123,6 +123,9 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("viewWithTag:601",C)
+   self.assertIn("self.showsCloseButton = YES;",C)
+   self.assertIn("chromeHeight = MAX(chromeHeight, 96);",C)
++  self.assertIn("pricePlus",C)
++  self.assertIn("saturation = MIN(0.95, saturation * 1.35 + 0.08);",backdrop)
++  self.assertIn("LARP_MARKET_RIBBON_OVERHANG 10.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
+   chat=read("app/features/chats/exteria_chat_controller.m")
+   self.assertIn("hostWindow addSubview:piece",chat)
+   self.assertNotIn("[self showPreviewBurst];",card)

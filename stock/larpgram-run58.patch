@@ -1,0 +1,188 @@
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index c808f43..8afe53c 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -669,6 +669,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     UILabel *_publicLabel;
+     UIImageView *_poster;
+     UIView *_previewCard, *_previewPill, *_inputBar;
++    ExteriaGiftRibbonView *_previewRibbon;
+     UIButton *_sendButton, *_previewClose, *_overlayClose;
+     NSData *_animation, *_posterData, *_symbolData;
+     CGFloat _keyboardHeight;
+@@ -695,6 +696,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [_balancePill release];
+     [_publicLabel release];
+     [_previewCard release];
++    [_previewRibbon release];
+     [_previewPill release];
+     [_inputBar release];
+     [_sendButton release];
+@@ -884,6 +886,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+         CGFloat limit = h - safeBottom - _keyboardHeight - 150;
+         y = MIN(MAX(y, safeTop + 120), MAX(safeTop + 120, limit - cardSize.height));
+         _previewCard.frame = CGRectMake(floor((w - cardSize.width) / 2), y, cardSize.width, cardSize.height);
++        if (_previewRibbon) _previewRibbon.frame = CGRectMake(_previewCard.frame.origin.x, y - 10, cardSize.width + 10, cardSize.height + 10);
+         if (_publicButton) _publicButton.frame = CGRectMake(floor((w - 236) / 2), CGRectGetMaxY(_previewCard.frame) + 24, 26, 26);
+         if (_publicLabel) _publicLabel.frame = CGRectMake(floor((w - 236) / 2) + 36, CGRectGetMaxY(_previewCard.frame) + 27, 200, 22);
+     }
+@@ -914,7 +917,9 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     CGFloat w = self.view.bounds.size.width, h = self.view.bounds.size.height;
+     ExteriaDimmedWallpaperView *wallpaper = [[[ExteriaDimmedWallpaperView alloc] initWithFrame:self.view.bounds] autorelease];
+     wallpaper.autoresizingMask = UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+-    if (_dialog) ExteriaApplyChatWallpaperForChat(wallpaper, ExteriaThemeIsDark(), _dialog.peerKind, _dialog.peerId);
++    /* the standard dark doodle theme behind the preview, like the
++       reference window, whatever pattern this chat itself wears */
++    ExteriaApplyWallpaperStyle(wallpaper, ExteriaThemeIsClassic(), ExteriaThemeIsDark());
+     [self.view addSubview:wallpaper];
+     /* the reference preview is a full-screen page with a round close
+        button, not a sheet with an Add Message banner on top */
+@@ -936,19 +941,39 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [previewPill addSubview:previewLabel];
+     _previewPill = [previewPill retain];
+     [self.view addSubview:previewPill];
+-    CGFloat cardW = MIN(304, w - 64);
+-    UIView *card = [[[UIView alloc] initWithFrame:CGRectMake((w - cardW) / 2, 124, cardW, 390)] autorelease];
++    /* the reference preview card is compact: about sixty percent as wide
++       as the screen, sitting high over the wallpaper */
++    CGFloat cardW = MIN(252, w - 56);
++    CGFloat cardH = 338;
++    UIView *card = [[[UIView alloc] initWithFrame:CGRectMake((w - cardW) / 2, 124, cardW, cardH)] autorelease];
+     _previewCard = [card retain];
+     card.backgroundColor = ExteriaGiftRgb(gift.hasBackdropColors ? gift.backdropEdge : gift.backdropCenter);
+     card.layer.cornerRadius = 22;
+     card.clipsToBounds = YES;
+     [self.view addSubview:card];
+-    UILabel *giftRibbon = LarpSheetLabel(@"gift", ExteriaFontBold(11), [UIColor whiteColor]);
+-    giftRibbon.frame = CGRectMake(cardW - 52, 14, 56, 18);
+-    giftRibbon.transform = CGAffineTransformMakeRotation(M_PI / 4);
+-    giftRibbon.backgroundColor = [UIColor colorWithRed:.85 green:.5 blue:.12 alpha:.9];
+-    [card addSubview:giftRibbon];
+-    _poster = [[UIImageView alloc] initWithFrame:CGRectMake((cardW - 130) / 2, 30, 130, 130)];
++    if (gift.hasBackdropColors) {
++        ExteriaGiftBackdropView *backdrop = [[ExteriaGiftBackdropView alloc] initWithFrame:CGRectMake(0, 0, cardW, cardH)];
++        backdrop.centerColor = gift.backdropCenter;
++        backdrop.edgeColor = gift.backdropEdge;
++        backdrop.patternColor = gift.backdropPattern;
++        backdrop.patternLayout = ExteriaGiftPatternCard;
++        backdrop.focus = CGPointMake(0.5, 0.38);
++        [card addSubview:backdrop];
++        if (gift.patternSticker) {
++            ExteriaGiftLoadPatternSymbol(_media, gift.patternSticker, gift.backdropPattern, ^(UIImage *symbol) { backdrop.symbol = symbol; });
++        }
++        [backdrop release];
++    }
++    /* the same diagonal ribbon as on the market tiles, sticking out past
++       the card's corner instead of a clipped orange tag */
++    _previewRibbon = [[ExteriaGiftRibbonView alloc] initWithFrame:CGRectMake((w - cardW) / 2, 114, cardW + 10, cardH + 10)];
++    _previewRibbon.raised = YES;
++    _previewRibbon.edgeColor = gift.backdropEdge;
++    _previewRibbon.centerColor = gift.backdropCenter;
++    _previewRibbon.text = ExteriaLarpText(@"gift", @"подарунок");
++    _previewRibbon.userInteractionEnabled = NO;
++    [self.view addSubview:_previewRibbon];
++    _poster = [[UIImageView alloc] initWithFrame:CGRectMake((cardW - 108) / 2, 24, 108, 108)];
+     _poster.contentMode = UIViewContentModeScaleAspectFit;
+     UIImage *initialPoster = LarpSheetPoster(gift);
+     if (initialPoster) _poster.image = initialPoster;
+@@ -960,19 +985,19 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     NSString *senderName = gift.ownerName.length && gift.ownerName.length <= 24 ? gift.ownerName : _dialog.title;
+     UILabel *fromLabel = LarpSheetLabel(senderName.length ? [NSString stringWithFormat:ExteriaLarpText(@"Gift from %@", @"Подарунок від %@"), senderName] : ExteriaLarpText(@"Gift from", @"Подарунок від"), ExteriaFontSemibold(17), ink);
+     fromLabel.textAlignment = NSTextAlignmentCenter;
+-    fromLabel.frame = CGRectMake(12, 196, cardW - 24, 24);
++    fromLabel.frame = CGRectMake(12, 148, cardW - 24, 24);
+     [card addSubview:fromLabel];
+     UILabel *nameLabel = LarpSheetLabel([self giftTitle], ExteriaFontRegular(14), [ink colorWithAlphaComponent:.75]);
+     nameLabel.textAlignment = NSTextAlignmentCenter;
+-    nameLabel.frame = CGRectMake(12, 222, cardW - 24, 22);
++    nameLabel.frame = CGRectMake(12, 174, cardW - 24, 22);
+     [card addSubview:nameLabel];
+-    UIView *bubble = [[[UIView alloc] initWithFrame:CGRectMake((cardW - 230) / 2, 256, 230, 36)] autorelease];
++    UIView *bubble = [[[UIView alloc] initWithFrame:CGRectMake(40, 204, 196, 38)] autorelease];
+     bubble.backgroundColor = [UIColor colorWithWhite:1 alpha:.28];
+-    bubble.layer.cornerRadius = 18;
++    bubble.layer.cornerRadius = 19;
+     [card addSubview:bubble];
+     ExteriaAvatarView *bubbleAvatar = [[[ExteriaAvatarView alloc] init] autorelease];
+     bubbleAvatar.circular = YES;
+-    bubbleAvatar.frame = CGRectMake(-32, 6, 24, 24);
++    bubbleAvatar.frame = CGRectMake(-28, 6, 26, 26);
+     id me = [_session ownPerson];
+     ExteriaPhoto *ownPhoto = [me respondsToSelector:@selector(photo)] ? [me photo] : nil;
+     bubbleAvatar.seed = _dialog.saved ? (NSUInteger)_dialog.peerId : (NSUInteger)[ExteriaSession accountIdInDirectory:_session.directory];
+@@ -982,12 +1007,12 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     _bubbleText = [LarpSheetLabel(ExteriaLarpText(@"Your message…", @"Ваше повідомлення…"), ExteriaFontRegular(14), [UIColor colorWithWhite:1 alpha:.65]) retain];
+     _bubbleText.textAlignment = NSTextAlignmentCenter;
+     _bubbleText.adjustsFontSizeToFitWidth = YES;
+-    _bubbleText.frame = CGRectMake(10, 6, 210, 24);
++    _bubbleText.frame = CGRectMake(12, 7, 172, 24);
+     [bubble addSubview:_bubbleText];
+     UIButton *sendNow = [UIButton buttonWithType:UIButtonTypeCustom];
+-    sendNow.frame = CGRectMake((cardW - 130) / 2, 308, 130, 38);
++    sendNow.frame = CGRectMake((cardW - 168) / 2, 258, 168, 42);
+     sendNow.backgroundColor = [UIColor colorWithWhite:0 alpha:.28];
+-    sendNow.layer.cornerRadius = 19;
++    sendNow.layer.cornerRadius = 21;
+     sendNow.titleLabel.font = ExteriaFontSemibold(15);
+     [sendNow setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+     [sendNow setTitle:ExteriaLarpText(@"Send Now", @"Надіслати зараз") forState:UIControlStateNormal];
+@@ -1054,7 +1079,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     _balancePill.frame = pill.bounds;
+     [pill addSubview:_balancePill];
+     [_paymentOverlay addSubview:pill];
+-    _paymentCard = [[UIView alloc] initWithFrame:CGRectMake(24, (h - 400) / 2, w - 48, 400)];
++    _paymentCard = [[UIView alloc] initWithFrame:CGRectMake(24, (h - 384) / 2, w - 48, 384)];
+     /* frosted glass tinted by this gift's backdrop, like the reference
+        payment sheet: the preview blurs through the card instead of a
+        flat gray slab */
+@@ -1073,7 +1098,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     paymentGlass.backgroundColor = [ExteriaGiftRgb(gift.hasBackdropColors ? gift.backdropEdge : gift.backdropCenter) colorWithAlphaComponent:.34];
+     [_paymentCard addSubview:paymentGlass];
+     _starsTab = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+-    _starsTab.frame = CGRectMake(16, 14, 112, 32);
++    _starsTab.frame = CGRectMake(16, 16, 124, 36);
+     _starsTab.layer.cornerRadius = 16;
+     _starsTab.titleLabel.font = ExteriaFontSemibold(14);
+     [_starsTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+@@ -1081,7 +1106,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [_starsTab addTarget:self action:@selector(tabTapped:) forControlEvents:UIControlEventTouchUpInside];
+     [_paymentCard addSubview:_starsTab];
+     _gramsTab = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+-    _gramsTab.frame = CGRectMake(136, 14, 112, 32);
++    _gramsTab.frame = CGRectMake(148, 16, 124, 36);
+     _gramsTab.layer.cornerRadius = 16;
+     _gramsTab.titleLabel.font = ExteriaFontSemibold(14);
+     [_gramsTab setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+@@ -1114,7 +1139,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     _paymentBody.frame = CGRectMake(20, 172, w - 88, 66);
+     [_paymentCard addSubview:_paymentBody];
+     _buyButton = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+-    _buyButton.frame = CGRectMake(16, 248, w - 80, 52);
++    _buyButton.frame = CGRectMake(16, 240, w - 80, 52);
+     _buyButton.backgroundColor = ExteriaColorAccent();
+     _buyButton.layer.cornerRadius = 26;
+     _buyButton.titleLabel.font = ExteriaFontSemibold(17);
+@@ -1122,7 +1147,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [_buyButton addTarget:self action:@selector(buyTapped) forControlEvents:UIControlEventTouchUpInside];
+     [_paymentCard addSubview:_buyButton];
+     UIButton *cancel = [UIButton buttonWithType:UIButtonTypeCustom];
+-    cancel.frame = CGRectMake(16, 310, w - 80, 52);
++    cancel.frame = CGRectMake(16, 302, w - 80, 52);
+     cancel.backgroundColor = [UIColor colorWithWhite:1 alpha:.12];
+     cancel.layer.cornerRadius = 26;
+     cancel.titleLabel.font = ExteriaFontSemibold(17);
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index afaf6f6..efa7586 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -126,6 +126,10 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("pricePlus",C)
+   self.assertIn("saturation = MIN(0.95, saturation * 1.35 + 0.08);",backdrop)
+   self.assertIn("LARP_MARKET_RIBBON_OVERHANG 10.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
++  self.assertIn("MIN(252, w - 56)",detail)
++  self.assertIn("_previewRibbon",detail)
++  self.assertIn("ExteriaApplyWallpaperStyle(wallpaper, ExteriaThemeIsClassic(), ExteriaThemeIsDark())",detail)
++  self.assertNotIn("giftRibbon.backgroundColor",detail)
+   chat=read("app/features/chats/exteria_chat_controller.m")
+   self.assertIn("hostWindow addSubview:piece",chat)
+   self.assertNotIn("[self showPreviewBurst];",card)

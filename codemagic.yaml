@@ -19,3 +19,23 @@ workflows:
           source stock/codemagic_build.sh
     artifacts:
       - visualgram-encrypted/VisualGram-Exteria-Encrypted.zip
+  stock-telegram-test:
+    name: Stock Telegram Test - private IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      groups:
+        - visualgram_credentials
+      vars:
+        CM_CLONE_DEPTH: "2"
+        CM_RECURSIVE_SUBMODULE_INIT: "false"
+      xcode: "26.6"
+    scripts:
+      - name: Build pristine upstream Telegram test IPA
+        script: |
+          #!/bin/bash
+          set +x
+          set +a
+          source stock/stock_test_build.sh
+    artifacts:
+      - visualgram-encrypted/VisualGram-Exteria-Encrypted.zip

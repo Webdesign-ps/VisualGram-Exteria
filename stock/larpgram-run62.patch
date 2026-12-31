@@ -1,0 +1,143 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index 7d9144b..f97a68a 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -364,8 +364,8 @@ static UIBezierPath *ExteriaRaisedRibbonFace(CGSize size) {
+     }
+     CGFloat saturation = mx > 0 ? delta / mx : 0;
+     CGFloat value = mx;
+-    saturation = MIN(0.95, saturation * 1.6 + 0.12);
+-    value = MIN(1, value * 1.06 + 0.02);
++    saturation = MIN(0.95, MAX(0.50, saturation * 1.6 + 0.12));
++    value = MIN(0.92, value * 1.06 + 0.02);
+     CGFloat c = value * saturation, x = c * (1 - fabs(fmod(hue / 60.0, 2) - 1)), m = value - c;
+     CGFloat rr = 0, gg = 0, bb = 0;
+     if (hue < 60) { rr = c; gg = x; }
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 3848b99..64aa120 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -853,6 +853,14 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     [self updateOffersParticleVisibility];
+ }
+ 
++/* this account's own gifts, opened from its profile as well as from the saved messages */
++- (BOOL)larpIsOwnCatalog {
++    if (!_dialog) return NO;
++    if (_dialog.saved) return YES;
++    ExteriaPerson *own = [self.session ownPerson];
++    return own && _dialog.peerKind == 1 && _dialog.peerId == own.userId;
++}
++
+ - (void)layoutBody:(CGRect)body {
+     if ([self usesAttachmentCatalogHeader]) { [self layoutAttachmentCatalogBody:body]; return; }
+     CGFloat w = body.size.width;
+@@ -913,7 +921,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _balance.frame = CGRectInset(_amount.superview.frame,5,6);
+     _walletMenu.frame = _amount.superview.frame;
+     if (_offers) _offers.frame = CGRectMake(0,0,w,_dialog && _dialog.saved ? 308 : LarpOffersHeight());
+-    if (_dialog && _dialog.saved && ExteriaThemeIsDark()) {
++    if ([self larpIsOwnCatalog] && ExteriaThemeIsDark()) {
+         /* the reference self catalog dims its first rows under a soft top
+            scrim while the X, title and balance stay pinned over it */
+         if (!_marketHeaderShade) {
+@@ -1511,7 +1519,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         }
+         _walletStars = stars;
+         if ([self usesAttachmentCatalogHeader]) [self refreshAttachmentStars];
+-        else if (_dialog && _dialog.saved) {
++        else if ([self larpIsOwnCatalog]) {
+             /* the pushed self catalog wears the reference two-line balance:
+                a small caption over a semibold star amount, right aligned */
+             NSString *language = ExteriaInterfaceLanguage();
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index 03ae24f..f27c591 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -2,6 +2,7 @@
+ 
+ #import <QuartzCore/QuartzCore.h>
+ #import <CoreGraphics/CoreGraphics.h>
++#import <dispatch/dispatch.h>
+ 
+ #import "exteria_classic_chrome.h"
+ #import "exteria_gift_backdrop_view.h"
+@@ -235,12 +236,20 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     if (ready) {
+         _pictures[slot].image = ready;
+         _glows[slot].hidden = !glows;
++        [_glows[slot] setNeedsDisplay];
+         return;
+     }
+     [_media loadImageForFile:file maxSide:pixels completion:^(UIImage *image) {
+         if (token != _token || !image) return;
+-        _pictures[slot].image = image;
+-        _glows[slot].hidden = !glows;
++        /* the load finishes off the main queue; the picture still shows
++           through its orbit animation, but the disc only draws when it is
++           unhidden on the main thread with a display pass of its own */
++        dispatch_async(dispatch_get_main_queue(), ^{
++            if (token != _token) return;
++            _pictures[slot].image = image;
++            _glows[slot].hidden = !glows;
++            [_glows[slot] setNeedsDisplay];
++        });
+     }];
+ }
+ 
+@@ -328,8 +337,11 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         _glows[i].frame = CGRectMake(center.x - GLOW_SIDE / 2, center.y - GLOW_SIDE / 2, GLOW_SIDE, GLOW_SIDE);
+         _pictures[i].frame = CGRectMake(center.x - GIFT_SIDE / 2, center.y - GIFT_SIDE / 2, GIFT_SIDE, GIFT_SIDE);
+         /* the glass is there whenever its gift is, whatever order the
+-           loads and layouts happened in */
+-        _glows[i].hidden = _pictures[i].hidden || !_pictures[i].image;
++           loads and layouts happened in; a layout pass is on the main
++           thread, so it can always ask the disc to draw */
++        BOOL showGlow = !_pictures[i].hidden && _pictures[i].image;
++        _glows[i].hidden = !showGlow;
++        if (showGlow) [_glows[i] setNeedsDisplay];
+     }
+     [self startOrbit];
+ }
+diff --git a/app/features/profile/exteria_user_profile_controller.m b/app/features/profile/exteria_user_profile_controller.m
+index 525ad00..bc7647f 100644
+--- a/app/features/profile/exteria_user_profile_controller.m
++++ b/app/features/profile/exteria_user_profile_controller.m
+@@ -220,9 +220,10 @@ static UILabel *ExteriaUserLabel(UIColor *color, UIFont *font, NSInteger alignme
+     [_avatar setPhoto:_dialog.photo cache:self.avatars];
+     _avatar.userInteractionEnabled = YES;
+     [_avatar addGestureRecognizer:[[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(avatarTapped)] autorelease]];
++    [_head addSubview:_avatar];
+     _pinnedGifts = [[ExteriaProfileGiftsView alloc] initWithMedia:self.media];
++    /* above the photo: the bubbles float over its edges, and the container takes no touches */
+     [_head addSubview:_pinnedGifts];
+-    [_head addSubview:_avatar];
+     _name = [[ExteriaEmojiLabel alloc] init];
+     _name.textColor = ExteriaColorTitle();
+     _name.textAlignment = ExteriaTextAlignmentCenter;
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 7703634..8342e39 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -119,7 +119,9 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.22, colors)",backdrop)
+   self.assertIn("i / 170.0",read("app/lifecycle/exteria_back_swipe.m"))
+-  self.assertIn("_glows[i].hidden = _pictures[i].hidden || !_pictures[i].image;",read("app/features/profile/exteria_profile_gifts_view.m"))
++  self.assertIn("BOOL showGlow = !_pictures[i].hidden && _pictures[i].image;",read("app/features/profile/exteria_profile_gifts_view.m"))
++  self.assertIn("dispatch_async(dispatch_get_main_queue()",read("app/features/profile/exteria_profile_gifts_view.m"))
++  self.assertIn("[_glows[i] setNeedsDisplay];",read("app/features/profile/exteria_profile_gifts_view.m"))
+   self.assertIn("animateKeyframesWithDuration:total",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("dictionaryWithCapacity:4",wallet)
+   self.assertIn("finishSelectionToSavedMessages",C)
+@@ -128,7 +130,9 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("self.showsCloseButton = YES;",C)
+   self.assertIn("chromeHeight = MAX(chromeHeight, 96);",C)
+   self.assertIn("pricePlus",C)
+-  self.assertIn("saturation = MIN(0.95, saturation * 1.6 + 0.12);",backdrop)
++  self.assertIn("saturation = MIN(0.95, MAX(0.50, saturation * 1.6 + 0.12));",backdrop)
++  self.assertIn("value = MIN(0.92, value * 1.06 + 0.02);",backdrop)
++  self.assertIn("larpIsOwnCatalog",read("app/features/gifts/exteria_gift_catalog_controller.m"))
+   self.assertIn("LARP_MARKET_RIBBON_OVERHANG 6.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
+   self.assertIn("MIN(252, w - 56)",detail)
+   self.assertIn("_previewRibbon",detail)

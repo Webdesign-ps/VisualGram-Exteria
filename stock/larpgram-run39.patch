@@ -1,0 +1,226 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index d58a16d..f5fd86f 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -508,7 +508,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ 
+ - (void)buildBodyInView:(UIView *)root {
+     BOOL attachment = [self usesAttachmentCatalogHeader];
+-    root.backgroundColor = attachment && !_dialog.saved ? (ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : ExteriaColorScreen())
++    root.backgroundColor = (attachment || (_dialog && _dialog.saved)) ? (ExteriaThemeIsDark() ? ExteriaColorOfRGB(0x1e1e1e) : ExteriaColorScreen())
+         : (_collectionId ? ExteriaColorScreen() : ExteriaColorModalBackdrop());
+     _amount = [[UILabel alloc] init];
+     _amount.font = ExteriaFontSemibold(12);
+@@ -581,7 +581,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+         _attachmentBalanceCaption.isAccessibilityElement = NO;
+         [root addSubview:_attachmentBalanceCaption];
+         if ([lang hasPrefix:@"en"]) _heading.text = @"Send a Gift";
+-        _heading.alpha = LarpPremiumEnabled(self.session) && !_dialog.saved ? 0 : 1;
++        _heading.alpha = LarpPremiumEnabled(self.session) ? 0 : 1;
+         _countLabel.hidden = YES;
+         [root bringSubviewToFront:_heading];
+         [root bringSubviewToFront:_amount];
+@@ -697,7 +697,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ 
+ - (void)updateAttachmentHeading {
+     if (![self usesAttachmentCatalogHeader]) return;
+-    BOOL offers = _offers ? _grid.headerView == _offers : (LarpPremiumEnabled(self.session) && !_dialog.saved && !_filters);
++    BOOL offers = _offers ? _grid.headerView == _offers : (LarpPremiumEnabled(self.session) && !_filters);
+     UIView *giftHeading = [_offers viewWithTag:94];
+     CGFloat giftY = giftHeading && giftHeading.frame.size.height > 0 ? CGRectGetMinY(giftHeading.frame) : (ExteriaThemeIsApple() ? 417 : 389);
+     CGFloat progress = larp_attachment_title_progress(_attachmentScrollDistance,giftY,offers);
+@@ -1035,7 +1035,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+ }
+ 
+ - (void)loadBalance {
+-    if (!_collectionId && LarpPremiumEnabled(self.session) && !_dialog.saved && !_offers) {
++    if (!_collectionId && LarpPremiumEnabled(self.session) && !_offers) {
+         _offers = [[LarpOffersView alloc] initWithFrame:CGRectMake(0,0,self.view.bounds.size.width,LarpOffersHeight())];
+         ExteriaAvatarView *avatar = [[[ExteriaAvatarView alloc] init] autorelease];
+         avatar.tag = 91;
+@@ -1334,7 +1334,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+ 
+     _firstPrice = (NSInteger)titles.count;
+     _filters = [[ExteriaFilterBar alloc] initWithTitles:titles];
+-    _filters.graySelection = [self usesAttachmentCatalogHeader];
++    _filters.graySelection = YES;
+     _filters.tag = 95;
+     _filters.delegate = self;
+     [self.view addSubview:_filters];
+@@ -1379,7 +1379,7 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         return;
+     }
+     for (ExteriaStarGift *gift in _gifts) {
+-        if (index == 0 && gift.local && ![self usesAttachmentCatalogHeader]) continue;
++        if (index == 0 && gift.local) continue;
+         if (index == _collectibles && !(gift.unique || gift.resaleFloor > 0 || gift.upgradeVariants > 0 || gift.limited || gift.upgradeStars > 0)) continue;
+         [visible addObject:gift];
+         ExteriaGiftTileInfo *tile = ExteriaTileForCatalogGift(gift);
+@@ -2004,6 +2004,15 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         else _openingMarket = NO;
+         return;
+     }
++    if (gift.unique && !gift.local) {
++        ExteriaSavedGift *saved = [ExteriaSavedGift localSavedGiftWithGift:gift fromId:0 fromName:nil date:0 note:nil messageId:0];
++        ExteriaGiftDetailController *detail = [[[ExteriaGiftDetailController alloc] initWithSession:self.session gift:saved mine:NO avatars:self.avatars media:self.media] autorelease];
++        detail.larpListing = YES;
++        detail.folderDialog = _dialog;
++        detail.larpPreferredCurrencies = _currencies;
++        [detail showInViewController:self];
++        return;
++    }
+     if (!gift.canBuy && !(ExteriaFakeGiftsEnabled(self.session) && !gift.local)) {
+         ExteriaGiftAlert(nil, NSLocalizedString(gift.auction ? @"gifts.auction" : @"gifts.soldout.notice", nil));
+         return;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 02c6cfe..77583d8 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -233,6 +233,8 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+     UIView *_heroActions;
+     UIButton *_heroWearButton;
+     UIButton *_okButton;
++    NSString *_usdValueText;
++    BOOL _usdRequested;
+     UIButton *_listingClose, *_listingMore, *_listingButton;
+     UILabel *_listingSerial, *_listingNotice, *_listingFiat, *_listingActionTitle, *_listingPrice;
+ }
+@@ -1272,6 +1274,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [_listingPrice release];
+     [_heroActions release];
+     [_okButton release];
++    [_usdValueText release];
+     [super dealloc];
+ }
+ 
+@@ -1478,6 +1481,42 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+     return gift.gramPrice > 0 && (self.larpPreferredCurrencies != 1 || gift.stars <= 0);
+ }
+ 
++static UILabel *LarpFindLabelByText(UIView *view, NSString *text) {
++    if ([view isKindOfClass:[UILabel class]] && [[(UILabel *)view text] isEqualToString:text]) return (UILabel *)view;
++    for (UIView *subview in view.subviews) {
++        UILabel *found = LarpFindLabelByText(subview, text);
++        if (found) return found;
++    }
++    return nil;
++}
++
++- (void)addUniqueValueRow:(ExteriaStarGift *)gift {
++    if (gift.gramPrice <= 0) return;
++    [_facts addRow:ExteriaLarpText(@"Value", @"Вартість") text:_usdValueText ?: @"~$—" pill:ExteriaLarpText(@"learn more", @"дізнатися більше")];
++    if (_usdValueText || _usdRequested) return;
++    _usdRequested = YES;
++    long long nanos = gift.gramPrice;
++    ExteriaWeakReference *weak = _detailWeak;
++    [self.session loadGramUsdRate:^(double rate, NSString *error) {
++        ExteriaGiftDetailController *me = weak.target;
++        if (!me || error.length || !isfinite(rate) || rate <= 0) return;
++        double amount = (double)nanos / 1000000000.0 * rate;
++        if (!isfinite(amount) || amount <= 0) return;
++        NSNumberFormatter *format = [[[NSNumberFormatter alloc] init] autorelease];
++        format.locale = [[[NSLocale alloc] initWithLocaleIdentifier:@"en_US"] autorelease];
++        format.numberStyle = NSNumberFormatterCurrencyStyle;
++        format.currencyCode = @"USD";
++        format.maximumFractionDigits = 2;
++        format.minimumFractionDigits = 2;
++        NSString *text = [format stringFromNumber:@(amount)];
++        if (!text.length) return;
++        [me->_usdValueText release];
++        me->_usdValueText = [[@"~" stringByAppendingString:text] retain];
++        UILabel *label = LarpFindLabelByText(me->_facts, @"~$—");
++        if (label) label.text = me->_usdValueText;
++    }];
++}
++
+ - (void)fillFacts {
+     ExteriaStarGift *gift = _saved.gift;
+     if (LarpPremiumPreviewMonths(gift)) return;
+@@ -1510,12 +1549,22 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+             NSString *issued = [NSString stringWithFormat:@"%@/%@", ExteriaDetailCount(gift.remains), ExteriaDetailCount(gift.total)];
+             [_facts addRow:NSLocalizedString(@"gifts.row.quantity", nil) text:[NSString stringWithFormat:NSLocalizedString(@"gifts.row.issued", nil), issued] pill:nil];
+         }
++        if (!self.larpListing) [self addUniqueValueRow:gift];
+         return;
+     }
+     if (gift.local && gift.unique) {
+-        if (gift.model.length) [_facts addRow:NSLocalizedString(@"gifts.row.model", nil) text:gift.model pill:nil];
+-        if (gift.pattern.length) [_facts addRow:NSLocalizedString(@"gifts.row.pattern", nil) text:gift.pattern pill:nil];
+-        if (gift.backdrop.length) [_facts addRow:NSLocalizedString(@"gifts.row.backdrop", nil) text:gift.backdrop pill:nil];
++        NSString *owner = _saved.fromName.length ? _saved.fromName : [self.session ownPerson].name;
++        if (owner.length) [_facts addRow:NSLocalizedString(@"gifts.row.owner", nil) name:owner photo:_saved.fromPhoto seed:(NSUInteger)_saved.fromId anonymous:NO];
++        if (gift.model.length) [_facts addRow:NSLocalizedString(@"gifts.row.model", nil) text:gift.model pill:ExteriaDetailRarity(gift.modelPermille)];
++        if (gift.pattern.length) [_facts addRow:NSLocalizedString(@"gifts.row.pattern", nil) text:gift.pattern pill:ExteriaDetailRarity(gift.patternPermille)];
++        if (gift.backdrop.length) [_facts addRow:NSLocalizedString(@"gifts.row.backdrop", nil) text:gift.backdrop pill:ExteriaDetailRarity(gift.backdropPermille)];
++        if (gift.total > 0 && gift.remains >= 0 && gift.remains <= gift.total) {
++            NSString *issued = [NSString stringWithFormat:@"%@/%@", ExteriaDetailCount(gift.remains), ExteriaDetailCount(gift.total)];
++            [_facts addRow:NSLocalizedString(@"gifts.row.quantity", nil) text:[NSString stringWithFormat:NSLocalizedString(@"gifts.row.issued", nil), issued] pill:nil];
++        }
++        [self addUniqueValueRow:gift];
++        if (_saved.note.length) [_facts addNote:_saved.note entities:_saved.noteEntities];
++        return;
+     }
+     BOOL anonymous = _saved.nameHidden || _saved.fromId == 0;
+     ExteriaWeakReference *weak = _detailWeak;
+@@ -2073,6 +2122,12 @@ static NSAttributedString *ExteriaListingCurrency(NSString *amount, BOOL gram) {
+     }
+     _spinner.center = CGPointMake(width / 2, y + 12);
+     _scroll.contentSize = CGSizeMake(width, y + 16);
++    {
++        UIEdgeInsets insets = _scroll.contentInset;
++        insets.bottom = self.showsCloseButton && !self.larpListing ? 96 : 0;
++        _scroll.contentInset = insets;
++        _scroll.scrollIndicatorInsets = insets;
++    }
+     _scroll.alwaysBounceVertical = NO;
+ }
+ 
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index 06b44ef..c0588a7 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -247,6 +247,10 @@ static NSMutableDictionary *VGCleanSnapshot(id candidate) {
+             if (permille >= 0 && permille <= 1000) safe[key] = @(permille);
+         }
+     }
++    for (NSString *key in @[@"total", @"remains"]) {
++        id value = [entry objectForKey:key];
++        if (VGIsNumber(value) && [value longLongValue] > 0) safe[key] = @([value longLongValue]);
++    }
+     return safe;
+ }
+ static NSMutableDictionary *VGCleanRecord(id candidate, BOOL nft) {
+@@ -472,6 +476,11 @@ static NSMutableDictionary *VGRecordSnapshot(ExteriaStarGift *gift, NSData *anim
+     if (model) entry[@"model"] = model;
+     if (pattern) entry[@"symbol"] = pattern;
+     if (backdrop) entry[@"backdrop"] = backdrop;
++    if (gift.modelPermille) entry[@"modelPermille"] = @(gift.modelPermille);
++    if (gift.patternPermille) entry[@"patternPermille"] = @(gift.patternPermille);
++    if (gift.backdropPermille) entry[@"backdropPermille"] = @(gift.backdropPermille);
++    if (gift.total > 0) entry[@"total"] = @(gift.total);
++    if (gift.remains > 0) entry[@"remains"] = @(gift.remains);
+     return entry;
+ }
+ static int32_t VGRecordTime(NSDate *date) {
+@@ -959,6 +968,8 @@ static ExteriaStarGift *VGLocalGiftFromRecord(NSDictionary *record, long long ow
+     row.model_permille = [[record objectForKey:@"modelPermille"] intValue];
+     row.pattern_permille = [[record objectForKey:@"patternPermille"] intValue];
+     row.backdrop_permille = [[record objectForKey:@"backdropPermille"] intValue];
++    row.total = [[record objectForKey:@"total"] intValue];
++    row.remains = [[record objectForKey:@"remains"] intValue];
+     row.num = [[record objectForKey:@"number"] intValue];
+     row.owner_id = ownerId > 0 && row.unique ? ownerId : 0;
+     snprintf(row.title, sizeof(row.title), "%s", VGText([record objectForKey:@"title"]).UTF8String ?: "");
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 6c0398b..6a8f9fe 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -71,6 +71,8 @@ class GiftParticles(unittest.TestCase):
+   cell=read("app/features/chats/exteria_message_cell.m")
+   self.assertIn("decimalNumberWithMantissa:(unsigned long long)MAX(0LL,gift.gramPrice)",cell)
+   self.assertIn("ExteriaFakeGiftIsSelfPurchase",cell)
++  self.assertIn("addUniqueValueRow",detail)
++  self.assertIn("insets.bottom = self.showsCloseButton",detail)
+   self.assertIn("Purchased Gift",read("app/features/chats/exteria_chat_item.m"))
+   self.assertIn("_heroActions",detail)
+   self.assertIn("LarpFakeOwnTransferSheet",detail)

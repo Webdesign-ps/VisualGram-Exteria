@@ -1,0 +1,244 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index 821612e..7d9144b 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -151,8 +151,8 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGFloat colors[8];
+     /* a pale backdrop (Roman Silver and friends) still needs the reference
+        center-to-edge falloff instead of one flat wash */
+-    ExteriaBlend(_centerColor, 0xffffff, 0.18, colors);
+-    ExteriaBlend(_edgeColor, 0x000000, 0.30, colors + 4);
++    ExteriaBlend(_centerColor, 0xffffff, 0.22, colors);
++    ExteriaBlend(_edgeColor, 0x000000, 0.34, colors + 4);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, colors, NULL, 2);
+     CGFloat reach = MAX(MAX(center.x, size.width - center.x), MAX(center.y, size.height - center.y)) * 1.35;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 7cb8d00..3848b99 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -913,9 +913,37 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     _balance.frame = CGRectInset(_amount.superview.frame,5,6);
+     _walletMenu.frame = _amount.superview.frame;
+     if (_offers) _offers.frame = CGRectMake(0,0,w,_dialog && _dialog.saved ? 308 : LarpOffersHeight());
++    if (_dialog && _dialog.saved && ExteriaThemeIsDark()) {
++        /* the reference self catalog dims its first rows under a soft top
++           scrim while the X, title and balance stay pinned over it */
++        if (!_marketHeaderShade) {
++            _marketHeaderShade = [[UIView alloc] init];
++            _marketHeaderShade.userInteractionEnabled = NO;
++            _marketHeaderFade = [CAGradientLayer layer];
++            _marketHeaderFade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0.55].CGColor,
++                (id)[UIColor colorWithWhite:0 alpha:0.28].CGColor,
++                (id)[UIColor colorWithWhite:0 alpha:0].CGColor];
++            _marketHeaderFade.locations = @[@0,@0.55,@1];
++            [_marketHeaderShade.layer addSublayer:_marketHeaderFade];
++            [self.view addSubview:_marketHeaderShade];
++        }
++        _marketHeaderShade.frame = CGRectMake(body.origin.x,MAX(0,body.origin.y-52),w,130);
++        [CATransaction begin]; [CATransaction setDisableActions:YES];
++        _marketHeaderFade.frame = _marketHeaderShade.bounds;
++        [CATransaction commit];
++    }
+     if (_offers && _grid.headerView == _offers) {
+         _countLabel.hidden = YES;
+-        _heading.hidden = YES;
++        if (_dialog && _dialog.saved) {
++            /* pushed self catalog: the Buy a Gift title stays pinned at the
++               top between the X and the balance, like the reference */
++            _heading.hidden = NO;
++            _heading.alpha = 1;
++            _heading.text = ExteriaLarpText(@"Buy a Gift", @"Придбайте подарунок");
++            _heading.frame = CGRectMake(body.origin.x,y,w,24);
++            [self.view bringSubviewToFront:_marketHeaderShade];
++            [self.view bringSubviewToFront:_heading];
++        } else _heading.hidden = YES;
+         _grid.frame = CGRectMake(body.origin.x,body.origin.y-19,w,body.size.height+19);
+         [self.view bringSubviewToFront:_amount.superview];
+         [self.view bringSubviewToFront:_balance];
+@@ -1483,6 +1511,32 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+         }
+         _walletStars = stars;
+         if ([self usesAttachmentCatalogHeader]) [self refreshAttachmentStars];
++        else if (_dialog && _dialog.saved) {
++            /* the pushed self catalog wears the reference two-line balance:
++               a small caption over a semibold star amount, right aligned */
++            NSString *language = ExteriaInterfaceLanguage();
++            NSString *caption = ([language hasPrefix:@"uk"] || [language hasPrefix:@"ru"]) ? @"Баланс" : @"Balance";
++            long long shown = [self displayStars];
++            NSString *number = shown < 0 ? @"—" : ([NSNumberFormatter localizedStringFromNumber:@(shown) numberStyle:NSNumberFormatterDecimalStyle] ?: [NSString stringWithFormat:@"%lld", shown]);
++            UIFont *captionFont = ExteriaFontSemibold(11);
++            UIFont *amountFont = ExteriaFontSemibold(15);
++            UIImage *star = ExteriaStarsGlyph(16);
++            CGFloat captionW = ceil([caption sizeWithFont:captionFont].width);
++            CGFloat amountW = ceil([number sizeWithFont:amountFont].width);
++            CGFloat starW = star ? ceil(star.size.width) : 0;
++            CGFloat line2W = starW + (starW ? 4 : 0) + amountW;
++            CGFloat imageW = MAX(captionW, line2W) + 2;
++            CGFloat imageH = ceil(captionFont.lineHeight + amountFont.lineHeight + 1);
++            UIGraphicsBeginImageContextWithOptions(CGSizeMake(imageW, imageH), NO, 0);
++            [ExteriaColorSecondary() set];
++            [caption drawAtPoint:CGPointMake(imageW - captionW, 0) withFont:captionFont];
++            if (star) [star drawInRect:CGRectMake(imageW - line2W, captionFont.lineHeight + 1, starW, 16)];
++            [ExteriaColorTitle() set];
++            [number drawAtPoint:CGPointMake(imageW - amountW, captionFont.lineHeight) withFont:amountFont];
++            _balance.image = UIGraphicsGetImageFromCurrentImageContext();
++            UIGraphicsEndImageContext();
++            _balance.contentMode = UIViewContentModeScaleAspectFit;
++        }
+         else _balance.image = ExteriaStarsImage(NSLocalizedString(@"gifts.balance", nil), [self displayStars], ExteriaThemeIsApple() ? ExteriaFontSemibold(15) : ExteriaFontRegular(14), ExteriaColorSecondary());
+         [self.view setNeedsLayout];
+     }];
+diff --git a/app/features/gifts/exteria_larp_market_geometry.h b/app/features/gifts/exteria_larp_market_geometry.h
+index 8404759..096bf8c 100644
+--- a/app/features/gifts/exteria_larp_market_geometry.h
++++ b/app/features/gifts/exteria_larp_market_geometry.h
+@@ -6,7 +6,7 @@
+ #define LARP_MARKET_FILTER_EDGE 16.0
+ #define LARP_MARKET_FILTER_HEIGHT 38.0
+ #define LARP_MARKET_FILTER_COUNT 4
+-#define LARP_MARKET_RIBBON_OVERHANG 10.0
++#define LARP_MARKET_RIBBON_OVERHANG 6.0
+ static inline double larp_market_min(double a,double b) { return a < b ? a : b; }
+ static inline double larp_market_max(double a,double b) { return a > b ? a : b; }
+ static inline double larp_market_safe_width(double w) { return w > 0 && w < 100000 ? w : 0; }
+@@ -29,6 +29,6 @@ static inline double larp_market_filter_width(double width,unsigned index,double
+     return larp_market_max(minimum,(double)(int)(room*proportions[index]/332.0+0.5));
+ }
+ static inline double larp_market_gram_badge(double side) { return larp_market_min(25,larp_market_max(0,(double)(int)(larp_market_safe_width(side)*0.21))); }
+-static inline double larp_market_ribbon_reach(double side) { return larp_market_min(86,larp_market_max(0,larp_market_safe_width(side)*0.56)); }
+-static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(34,larp_market_max(0,reach*0.50)); }
++static inline double larp_market_ribbon_reach(double side) { return larp_market_min(76,larp_market_max(0,larp_market_safe_width(side)*0.52)); }
++static inline double larp_market_ribbon_belt(double reach) { return larp_market_min(30,larp_market_max(0,reach*0.46)); }
+ #endif
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 88f7f41..5768151 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -2143,13 +2143,13 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+     if (ExteriaThemeIsApple()) {
+         /* liquid glass like the music pill beside it */
+         _gram.backgroundColor = [UIColor clearColor];
+-        ExteriaAppleChromeSurface(_gram, 19);
++        ExteriaAppleChromeSurface(_gram, 16);
+     } else {
+         _gram.backgroundColor = ExteriaColorCard();
+         _gram.layer.borderColor = ExteriaColorHairline().CGColor;
+         _gram.layer.borderWidth = 1;
+     }
+-    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 19;
++    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 16;
+     _gram.contentEdgeInsets = UIEdgeInsetsMake(0, 9, 0, 9);
+     [self configure:nil balanceLoaded:nil];
+     return self;
+@@ -2220,17 +2220,17 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ 
+ - (CGFloat)layoutBalanceAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
+     if (self.hidden) return 0;
+-    CGFloat balance = MIN(width,MAX(118,ceil([_gram sizeThatFits:CGSizeMake(width,38)].width)));
+-    self.frame = CGRectMake(x+floor((width-balance)/2),y,balance,38);
+-    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 19;
++    CGFloat balance = MIN(width,MAX(118,ceil([_gram sizeThatFits:CGSizeMake(width,32)].width)));
++    self.frame = CGRectMake(x+floor((width-balance)/2),y,balance,32);
++    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 16;
+     _gram.frame = self.bounds;
+-    return 38;
++    return 32;
+ }
+ 
+ - (CGFloat)layoutMusic:(UIControl *)music x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
+     if (music.hidden && self.hidden) return 0;
+     /* balance and music are one pair of equal glass pills */
+-    CGFloat height = ExteriaThemeIsClassic() ? 30 : 38;
++    CGFloat height = ExteriaThemeIsClassic() ? 30 : 32;
+     CGFloat gap = music.hidden || self.hidden ? 0 : 6;
+     CGFloat balance = self.hidden ? 0 : MIN(music.hidden ? width : floor(width * 0.47), MAX(118, ceil([_gram sizeThatFits:CGSizeMake(width, height)].width)));
+     CGFloat song = music.hidden ? 0 : MIN(MAX(0, width - gap - balance), ceil(ExteriaStringSize(music.accessibilityLabel, ExteriaFontSemibold(13)).width) + 56);
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index 6cdfdf7..03ae24f 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -116,9 +116,9 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     CGContextFillEllipseInRect(context, disc);
+     CGContextRestoreGState(context);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.58,
+-                      red, green, blue, 0.40,
+-                      red * 0.65, green * 0.65, blue * 0.65, 0.52};
++    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.72,
++                      red, green, blue, 0.52,
++                      red * 0.65, green * 0.65, blue * 0.65, 0.64};
+     CGFloat at[] = {0, 0.5, 1};
+     CGGradientRef gradient = CGGradientCreateWithColorComponents(space, body, at, 3);
+     CGContextSaveGState(context);
+@@ -327,6 +327,9 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         CGPoint center = CGPointMake(_focus.x + offset.x, _focus.y + offset.y);
+         _glows[i].frame = CGRectMake(center.x - GLOW_SIDE / 2, center.y - GLOW_SIDE / 2, GLOW_SIDE, GLOW_SIDE);
+         _pictures[i].frame = CGRectMake(center.x - GIFT_SIDE / 2, center.y - GIFT_SIDE / 2, GIFT_SIDE, GIFT_SIDE);
++        /* the glass is there whenever its gift is, whatever order the
++           loads and layouts happened in */
++        _glows[i].hidden = _pictures[i].hidden || !_pictures[i].image;
+     }
+     [self startOrbit];
+ }
+diff --git a/app/features/profile/exteria_user_profile_controller.m b/app/features/profile/exteria_user_profile_controller.m
+index e9b31e9..525ad00 100644
+--- a/app/features/profile/exteria_user_profile_controller.m
++++ b/app/features/profile/exteria_user_profile_controller.m
+@@ -838,8 +838,8 @@ static CGFloat LarpOtherProfileActions(NSArray *actions,CGFloat x,CGFloat y,CGFl
+     if (other) {
+         if (!_music.hidden) {
+             CGFloat song = MIN(contentWidth,ceil(ExteriaStringSize(_music.accessibilityLabel,ExteriaFontSemibold(13)).width)+56);
+-            _music.frame = CGRectMake(x+(contentWidth-song)/2,y,song,38);
+-            y += 46;
++            _music.frame = CGRectMake(x+(contentWidth-song)/2,y,song,32);
++            y += 40;
+         }
+     } else {
+         CGFloat strip = [_details layoutMusic:_music x:x y:y-GAP+8 width:contentWidth];
+diff --git a/app/lifecycle/exteria_back_swipe.m b/app/lifecycle/exteria_back_swipe.m
+index c8bf84b..79ec0a7 100644
+--- a/app/lifecycle/exteria_back_swipe.m
++++ b/app/lifecycle/exteria_back_swipe.m
+@@ -338,7 +338,7 @@ static CGFloat ExteriaBackOutgoingFactor(CGFloat progress) {
+     NSMutableArray *opacity = [NSMutableArray arrayWithCapacity:49];
+     NSMutableArray *shadow = [NSMutableArray arrayWithCapacity:49];
+     for (int i = 0; i <= 48; ++i) {
+-        CGFloat progress = i == 48 ? target : exteria_motion_apple_release(plan.progress, target, MAX(-2.25, MIN(2.25, velocity / _width)), i / 120.0);
++        CGFloat progress = i == 48 ? target : exteria_motion_apple_release(plan.progress, target, MAX(-2.25, MIN(2.25, velocity / _width)), i / 170.0);
+         CGAffineTransform top = _topTransform;
+         top.tx += progress * _travel;
+         [front addObject:[NSValue valueWithCATransform3D:CATransform3DMakeAffineTransform(top)]];
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index eb68794..7703634 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -117,7 +117,9 @@ class GiftParticles(unittest.TestCase):
+   item=read("app/features/chats/exteria_chat_item.m")
+   self.assertIn("Gift for %@",item)
+   self.assertIn("setGiftTargetId",read("app/features/chats/exteria_chat_controller.m"))
+-  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.18, colors)",backdrop)
++  self.assertIn("ExteriaBlend(_centerColor, 0xffffff, 0.22, colors)",backdrop)
++  self.assertIn("i / 170.0",read("app/lifecycle/exteria_back_swipe.m"))
++  self.assertIn("_glows[i].hidden = _pictures[i].hidden || !_pictures[i].image;",read("app/features/profile/exteria_profile_gifts_view.m"))
+   self.assertIn("animateKeyframesWithDuration:total",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("dictionaryWithCapacity:4",wallet)
+   self.assertIn("finishSelectionToSavedMessages",C)
+@@ -127,7 +129,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("chromeHeight = MAX(chromeHeight, 96);",C)
+   self.assertIn("pricePlus",C)
+   self.assertIn("saturation = MIN(0.95, saturation * 1.6 + 0.12);",backdrop)
+-  self.assertIn("LARP_MARKET_RIBBON_OVERHANG 10.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
++  self.assertIn("LARP_MARKET_RIBBON_OVERHANG 6.0",read("app/features/gifts/exteria_larp_market_geometry.h"))
+   self.assertIn("MIN(252, w - 56)",detail)
+   self.assertIn("_previewRibbon",detail)
+   self.assertIn("ExteriaApplyWallpaperStyle(wallpaper, ExteriaThemeIsClassic(), ExteriaThemeIsDark())",detail)
+@@ -144,7 +146,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("exteria.orbit",gifts)
+   self.assertIn("startOrbit",gifts)
+   self.assertIn("liquid-glass sheen",read("app/features/gifts/exteria_gift_backdrop_view.m"))
+-  self.assertIn("ExteriaAppleChromeSurface(_gram, 19)",wallet)
++  self.assertIn("ExteriaAppleChromeSurface(_gram, 16)",wallet)
+   self.assertIn("_glassView",read("app/features/profile/exteria_music_pill.m"))
+   self.assertIn("hostWindow addSubview:piece",chat)
+   self.assertIn("renderFile",C)

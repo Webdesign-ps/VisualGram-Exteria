@@ -1,0 +1,40 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 523e320..7f6c8ea 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -944,6 +944,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+         if (!_marketHeaderShade) {
+             _marketHeaderShade = [[UIView alloc] init];
+             _marketHeaderShade.userInteractionEnabled = NO;
++            _marketHeaderShade.alpha = 0;
+             _marketHeaderFade = [CAGradientLayer layer];
+             _marketHeaderFade.colors = @[(id)[UIColor colorWithWhite:0 alpha:0.75].CGColor,
+                 (id)[UIColor colorWithWhite:0 alpha:0.48].CGColor,
+@@ -1010,6 +1011,15 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+         _attachmentScrollDistance = MAX(0,offset+grid.topInset);
+         [self updateAttachmentHeading];
+     }
++    if (grid == _grid && _marketHeaderShade && [self larpIsOwnCatalog]) {
++        /* the dimming grows in only as the header slides up under the
++           pinned bar, and melts away again back at the top */
++        CGFloat scrolled = MAX(0, offset + grid.topInset);
++        CGFloat offersHeight = _offers ? _offers.frame.size.height : 552;
++        CGFloat fadeStart = MAX(0, offersHeight - 340);
++        CGFloat fadeEnd = MAX(fadeStart + 60, offersHeight - 140);
++        _marketHeaderShade.alpha = MIN(1, MAX(0, (scrolled - fadeStart) / (fadeEnd - fadeStart)));
++    }
+     [self updateOffersParticleVisibility];
+ }
+ 
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 2ba4481..764ce63 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -126,6 +126,7 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("_glows[i].layer.cornerRadius = GLOW_SIDE / 2;",read("app/features/profile/exteria_profile_gifts_view.m"))
+   self.assertIn("darkTiles",read("app/features/gifts/exteria_gift_catalog_controller.m"))
+   self.assertIn("viewWithTag:777",read("app/features/gifts/exteria_gift_catalog_controller.m"))
++  self.assertIn("_marketHeaderShade.alpha = MIN(1, MAX(0, (scrolled - fadeStart)",read("app/features/gifts/exteria_gift_catalog_controller.m"))
+   self.assertIn("animateKeyframesWithDuration:total",read("app/features/chats/exteria_chat_controller.m"))
+   self.assertIn("dictionaryWithCapacity:4",wallet)
+   self.assertIn("finishSelectionToSavedMessages",C)

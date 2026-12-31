@@ -1,0 +1,200 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 2c566ab..0592c0b 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -1431,7 +1431,7 @@ static UILabel *ExteriaChatLabel(UIColor *color, NSInteger alignment) {
+    must appear right away, not only after leaving and re-entering the chat */
+ - (void)fakeGiftsChanged:(NSNotification *)note {
+     (void)note;
+-    if (!_loadedFirst || _window || _pinnedList) return;
++    if (!_loadedFirst || _window || _pinnedList || !self.view.window) return;
+     if (!ExteriaFakeGiftsEnabled(_session) && !LarpPremiumEnabled(_session)) return;
+     UITableView *table = _table;
+     BOOL nearBottom = YES;
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 5aa5bc3..0119d8e 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -989,9 +989,14 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     if (_pendingPremiumMonths || self.presentedViewController) return;
+     _pendingPremiumMonths = months;
+         NSUInteger generation = ++_premiumPreviewGeneration;
+-        /* no sticker movies are loaded any more, so the preview opens at
+-           once on the drawn box artwork instead of waiting for a timeout */
+-        [self finishPremiumPreviewWithGeneration:generation];
++        if (_premiumMovies[@(months)]) {
++            [self finishPremiumPreviewWithGeneration:generation];
++            return;
++        }
++        ExteriaWeakReference *weak = _menuOwner;
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++            [(ExteriaGiftCatalogController *)weak.target finishPremiumPreviewWithGeneration:generation];
++        });
+ }
+ 
+ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+@@ -1100,6 +1105,9 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+             UIImageView *image = [[[UIImageView alloc] initWithImage:LarpPremiumBox(option.tag)] autorelease];
+             image.tag = 101;
+             image.contentMode = UIViewContentModeScaleAspectFit;
++            /* hidden until the sticker movie's first frame lands: showing
++               the drawn placeholder first was the half-second flash */
++            image.hidden = YES;
+             [option addSubview:image];
+             UILabel *label = [[[UILabel alloc] init] autorelease];
+             label.tag = 102;
+@@ -1201,9 +1209,50 @@ static UIImage *LarpWalletMenuCurrencyIcon(BOOL grams) {
+                 }
+             }
+         }];
+-        /* The original premium sticker movies are never loaded: they
+-           replaced the drawn boxes for a flash when the catalog opened.
+-           The offers keep only the drawn LarpPremiumBox artwork. */
++        [self.session larpPremiumArt:^(NSDictionary *files) {
++            for (NSNumber *months in files) {
++                ExteriaMedia *media = files[months];
++                if (media.stickerFormat != EXTERIA_STICKER_ANIMATED) continue;
++                [self.media loadDataForFile:media.file completion:^(NSData *data) {
++                    if (!data.length || data.length > 512 * 1024 ||
++                        ExteriaFileFormatOfData(data) != ExteriaFileFormatGzip) return;
++                    UIImageView *art = (UIImageView *)[[_offers viewWithTag:months.integerValue] viewWithTag:101];
++                    ExteriaLottieView *movie = [[[ExteriaLottieView alloc] initWithPackedData:data key:media.file.key] autorelease];
++                    if (!art || !movie) return;
++                    if (!_premiumMovies) _premiumMovies = [[NSMutableDictionary alloc] init];
++                    _premiumMovies[months] = data;
++                    [art.superview.superview layoutIfNeeded];
++                    movie.frame = art.bounds;
++                    movie.autoresizingMask = UIViewAutoresizingFlexibleHeight | UIViewAutoresizingFlexibleWidth;
++                    ExteriaWeakReference *ref = _menuOwner;
++                    ExteriaWeakReference *weakMovie = [ExteriaWeakReference referenceTo:movie];
++                    movie.firstFrameHandler = ^{
++                        ExteriaGiftCatalogController *owner = ref.target;
++                        if (!owner) return;
++                        UIImageView *image = (UIImageView *)[[owner->_offers viewWithTag:months.integerValue] viewWithTag:101];
++                        ExteriaLottieView *player = weakMovie.target;
++                        if (!image || player.superview != image) return;
++                        image.image = nil;
++                        image.hidden = NO;
++                        if (!ExteriaReduceMotionEnabled() && ExteriaLiteEnabled(EXTERIA_LITE_STICKERS_CHAT)) [player playOnce];
++                    };
++                    [art addSubview:movie];
++                    [movie rewind];
++                    if (_pendingPremiumMonths == months.integerValue) {
++                        [self finishPremiumPreviewWithGeneration:_premiumPreviewGeneration];
++                    }
++                }];
++            }
++        }];
++        /* if a sticker never arrives, the drawn box appears instead of a
++           permanently hidden empty slot */
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++            for (NSInteger i = 0; i < 3; i++) {
++                NSInteger months = i == 0 ? 3 : i == 1 ? 6 : 12;
++                UIImageView *art = (UIImageView *)[[_offers viewWithTag:months] viewWithTag:101];
++                if (art && art.hidden) art.hidden = NO;
++            }
++        });
+     }
+     if (_collectionId) {
+         _walletMenu.hidden = NO;
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index a74ba43..1b60c7c 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -690,7 +690,6 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+     [_walletDecalViews release];
+     [_walletDecalCenters release];
+     [_cardPan release];
+-    [_walletSession release];
+     [_backdropBlur release];
+     [_weak clear];
+     [_weak release];
+@@ -1138,6 +1137,7 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     }
+     [_walletDecalCenters release];
+     _walletDecalCenters = [[centers copy] autorelease];
++    [self raiseWalletCardDataViews];
+     [self setNeedsLayout];
+ }
+ 
+@@ -1286,8 +1286,10 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     if (!_account.length) return;
+     if (@available(iOS 11.0,*)) _scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+     if (own) _session = [session retain];
+-    [_walletSession release];
+-    _walletSession = [session retain];
++    /* not retained: the presenting host owns the session for the sheet's
++       whole lifetime, and a second retain/release pair around it was a
++       crash candidate on the own-card path */
++    _walletSession = session;
+     _panel.backgroundColor = [UIColor clearColor];
+     /* frosted backdrop like the original wallet sheet instead of flat black */
+     if (!_backdropBlur) {
+@@ -1745,9 +1747,8 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+         _chipGradient.frame = _chip.bounds;
+         _chip.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_chip.bounds cornerRadius:9].CGPath;
+         [CATransaction commit];
+-        /* decals may be dropped anywhere on the card, but the balance, the
+-           QR chip and the other card data always stay on top of them */
+-        [self raiseWalletCardDataViews];
++        /* decals may be dropped anywhere on the card; the data views are
++           raised when art is (re)loaded, not on every layout pass */
+         y = CGRectGetMaxY(_card.frame) + 14;
+         _action.hidden = !_money.hidden;
+         if (!_money.hidden && !_localLedger) y = MAX(y, screen - bottom - 63);
+@@ -1953,7 +1954,6 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+     if (_card) {
+         /* a plain drag across the card tilts it, no long press needed */
+         UIPanGestureRecognizer *pan = [[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWallet:)] autorelease];
+-        pan.delegate = self;
+         pan.cancelsTouchesInView = NO;
+         [_card addGestureRecognizer:pan];
+         [_cardPan release];
+diff --git a/tests/python/test_gram_wallet_source.py b/tests/python/test_gram_wallet_source.py
+index 3c972c5..3376c69 100644
+--- a/tests/python/test_gram_wallet_source.py
++++ b/tests/python/test_gram_wallet_source.py
+@@ -138,7 +138,7 @@ class RealWalletLifecycle(unittest.TestCase):
+                     ])
+                 elif start.startswith("- (void)showWallet"):
+                     text = reviewed(text, [
+-                        ("    [_walletSession release];\n    _walletSession = [session retain];\n", ""),
++                        ("    /* not retained: the presenting host owns the session for the sheet's\n       whole lifetime, and a second retain/release pair around it was a\n       crash candidate on the own-card path */\n    _walletSession = session;\n", ""),
+                     ])
+                 self.assertEqual(between(base, start, end), text)
+ 
+diff --git a/tests/python/test_v16_media_source.py b/tests/python/test_v16_media_source.py
+index 0867bfd..4409741 100644
+--- a/tests/python/test_v16_media_source.py
++++ b/tests/python/test_v16_media_source.py
+@@ -16,11 +16,12 @@ class PreviewMedia(unittest.TestCase):
+             self.assertIn('LarpPremiumPreviewNotice()',text)
+         self.assertIn('if (!gift.local) return 0;', VISUAL)
+     def test_premium_media_is_bounded_and_awaited(self):
+-        # the original premium sticker movies are never loaded any more: the
+-        # drawn boxes stay, and the preview opens immediately on them
+-        self.assertNotIn('larpPremiumArt',CAT)
++        # premium sticker movies load bounded and awaited, but the drawn
++        # placeholder stays hidden until the first frame (no icon flash)
++        self.assertIn('larpPremiumArt',CAT)
++        self.assertIn('data.length > 512 * 1024',CAT)
+         self.assertIn('generation != _premiumPreviewGeneration',CAT)
+-        self.assertNotIn('2 * NSEC_PER_SEC',CAT)
++        self.assertIn('2 * NSEC_PER_SEC',CAT)
+         self.assertIn('VGData(animation, VGMaxModelBytes)',VISUAL)
+         self.assertIn('packed ?: art',VISUAL)
+     def test_poster_survives_until_ready(self):
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 624ea38..ae36b62 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -98,7 +98,8 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("ExteriaGiftSparklePath",card)
+   self.assertIn("_plainGradient",card)
+   self.assertIn("adjustsFontSizeToFitWidth=NO",C)
+-  self.assertNotIn("larpPremiumArt",C)
++  self.assertIn("larpPremiumArt",C)
++  self.assertIn("image.hidden = YES;",C)
+   self.assertIn("finishSelectionToRecipientChat",C)
+   self.assertIn("_burstDone",card)
+   self.assertNotIn("!LarpPremiumPreviewMonths(_layout.gift) || ![self animationAllowed] || _previewBurst",card)

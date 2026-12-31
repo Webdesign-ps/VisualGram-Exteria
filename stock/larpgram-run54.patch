@@ -1,0 +1,62 @@
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 56554fd..0089fc6 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -952,17 +952,26 @@ static BOOL LarpWalletNextGiftPage(NSString *next, NSSet *seen, NSUInteger limit
+ static NSString *LarpWalletMultiKey(NSString *key) { return [key stringByAppendingString:@".multi"]; }
+ 
+ static NSArray *LarpWalletDecalEntries(NSString *key) {
+-    NSString *raw = [[NSUserDefaults standardUserDefaults] stringForKey:LarpWalletMultiKey(key)];
++    /* a value written by an older build may not be a string at all; sending
++       string methods to it crashed the own wallet card on open */
++    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LarpWalletMultiKey(key)];
+     NSMutableArray *entries = [NSMutableArray array];
++    if (![stored isKindOfClass:[NSString class]]) {
++        if (stored) [[NSUserDefaults standardUserDefaults] removeObjectForKey:LarpWalletMultiKey(key)];
++        return entries;
++    }
++    NSString *raw = stored;
+     if (!raw.length) return entries;
+     for (NSString *part in [raw componentsSeparatedByString:@","]) {
++        if (![part isKindOfClass:[NSString class]]) continue;
+         NSArray *pair = [part componentsSeparatedByString:@"@"];
+-        if (pair.count != 2 || ![(NSString *)pair[0] length]) continue;
++        if (pair.count != 2 || ![pair[0] isKindOfClass:[NSString class]] || ![(NSString *)pair[0] length] || ![pair[1] isKindOfClass:[NSString class]]) continue;
+         NSArray *tail = [pair[1] componentsSeparatedByString:@":"];
++        if (![tail[0] isKindOfClass:[NSString class]]) continue;
+         NSInteger slot = [tail[0] integerValue];
+         if (slot < 0 || slot > 3) continue;
+         NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithObjectsAndValues:pair[0], @"id", @(slot), @"slot", nil];
+-        if (tail.count == 3) {
++        if (tail.count == 3 && [tail[1] isKindOfClass:[NSString class]] && [tail[2] isKindOfClass:[NSString class]]) {
+             NSInteger px = [tail[1] integerValue], py = [tail[2] integerValue];
+             if (px >= 0 && px <= 1000 && py >= 0 && py <= 1000) { entry[@"x"] = @(px); entry[@"y"] = @(py); }
+         }
+@@ -1126,12 +1135,13 @@ static void LarpWalletSaveDecalEntries(NSString *key, NSArray *entries) {
+         view.image = nil;
+         view.hidden = YES;
+         for (NSDictionary *entry in entries) {
++            if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"slot"] isKindOfClass:[NSNumber class]] || ![entry[@"id"] isKindOfClass:[NSString class]]) continue;
+             if ([entry[@"slot"] intValue] != (NSInteger)i) continue;
+             ExteriaStarGift *gift = byId[entry[@"id"]];
+             UIImage *image = gift.localPoster ? ExteriaDecodeImage(gift.localPoster, 160) : (gift.localArtwork ? ExteriaDecodeImage(gift.localArtwork, 160) : nil);
+             view.image = image;
+             view.hidden = !image;
+-            if (entry[@"x"] && entry[@"y"]) centers[i] = [NSValue valueWithCGPoint:CGPointMake([entry[@"x"] doubleValue] / 1000.0,[entry[@"y"] doubleValue] / 1000.0)];
++            if ([entry[@"x"] isKindOfClass:[NSNumber class]] && [entry[@"y"] isKindOfClass:[NSNumber class]] && i < centers.count) centers[i] = [NSValue valueWithCGPoint:CGPointMake([entry[@"x"] doubleValue] / 1000.0,[entry[@"y"] doubleValue] / 1000.0)];
+             break;
+         }
+     }
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index b2348f5..698038f 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -131,6 +131,8 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("BOOL unique = gift.unique && gift.hasBackdropColors;",detail)
+   self.assertIn("renderFile",C)
+   self.assertIn("_walletDecalCenters = [centers copy];",wallet)
++  self.assertIn("objectForKey:LarpWalletMultiKey(key)",wallet)
++  self.assertIn("removeObjectForKey:LarpWalletMultiKey(key)",wallet)
+   self.assertIn("dragCollectible",wallet)
+   self.assertIn("_showCollectibles",wallet)
+   settings=read("app/features/chats/exteria_settings_controller.m")

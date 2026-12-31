@@ -1,0 +1,48 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 1496d18..7822994 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -2379,7 +2379,9 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             else if (catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
+             if (catalog->_ownedNext.length) [catalog loadOwnedGiftPage];
+         };
+-        [self.navigationController pushViewController:detail animated:YES];
++        /* your own gift opens as the smooth curtain sheet, like the
++           reference, instead of a pushed page */
++        [detail showInViewController:self];
+         return;
+     }
+     ExteriaStarGift *gift = [_visibleGifts objectAtIndex:index];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index b6fce2e..8baaf20 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -1460,6 +1460,15 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [self presentViewController:menu animated:YES completion:nil];
+ }
+ 
++- (void)layoutSubviews {
++    [super layoutSubviews];
++    if (_popup && ExteriaThemeIsApple() && !self.larpListing) {
++        /* the sheet carries its own X and menu; the screen bar never shows */
++        UIView *screenHeader = [self.view viewWithTag:778];
++        screenHeader.hidden = YES;
++    }
++}
++
+ - (BOOL)popupCanClose { return !_working; }
+ 
+ - (id)initWithSession:(ExteriaSession *)session gift:(ExteriaSavedGift *)gift mine:(BOOL)mine avatars:(ExteriaAvatarCache *)avatars
+diff --git a/tests/python/test_v21_attachment_owned_gifts_source.py b/tests/python/test_v21_attachment_owned_gifts_source.py
+index 6443301..15c31bf 100644
+--- a/tests/python/test_v21_attachment_owned_gifts_source.py
++++ b/tests/python/test_v21_attachment_owned_gifts_source.py
+@@ -34,7 +34,7 @@ class AttachmentOwnedGifts(unittest.TestCase):
+         self.assertIn("ExteriaOwnedGiftCanTransfer(saved, account)", route)
+         self.assertIn("initWithSession:self.session gift:saved mine:YES", route)
+         self.assertIn("configureOwnedTransferToDialog:_dialog accountId:account", route)
+-        self.assertIn("pushViewController:detail", route)
++        self.assertIn("[detail showInViewController:self];", route)
+         for forbidden in ("transferGift:", "payQuote:", "localSavedGiftWithGift:", "ExteriaFake"):
+             self.assertNotIn(forbidden, route)
+ 

@@ -1,0 +1,154 @@
+#!/bin/bash
+# Pristine upstream TelegramMessenger/Telegram-iOS test build: no VisualGram
+# patches at all, only the same API credentials and the same encrypted
+# delivery envelope as the mainline build, for a pure visual comparison.
+# This file is sourced into the single trusted provider script shell.
+set +x
+set +a
+unset vg_app_id vg_app_hash
+vg_app_id="${EXTERIA_API_ID-}"
+vg_app_hash="${EXTERIA_API_HASH-}"
+unset EXTERIA_API_ID EXTERIA_API_HASH
+set -euo pipefail
+umask 077
+export PYTHONDONTWRITEBYTECODE=1
+export DEVELOPER_DIR=/Applications/Xcode-26.6.app/Contents/Developer
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+upstream_sha=14a2ebfc4632055855d49926e31f2b0c6d6e8edc
+upstream_url=https://github.com/TelegramMessenger/Telegram-iOS.git
+upstream_app_version=13.0.1
+
+[[ "${CM_BRANCH-}" == stock-test && "${CM_PULL_REQUEST-}" == false && "${CM_TRIGGER_SOURCE-}" == api ]]
+[[ -n "${CM_BUILD_STARTED_BY-}" ]]
+case "${CM_WORKFLOW_NAME-}" in
+    stock-telegram-test|'Stock Telegram Test - private IPA') ;;
+    *) exit 2 ;;
+esac
+shopt -s nocasematch
+[[ "${CM_REPO_SLUG-}" == Webdesign-ps/VisualGram-Exteria ]]
+shopt -u nocasematch
+[[ "${CM_COMMIT-}" =~ ^[a-f0-9]{40}$ ]]
+cd "${CM_BUILD_DIR:?Codemagic checkout directory missing}"
+root="$(pwd -P)"
+[[ "$(git rev-parse HEAD)" == "$CM_COMMIT" ]]
+[[ -z "$(git status --porcelain --untracked-files=no)" ]]
+[[ "$(uname -s)/$(uname -m)" == Darwin/arm64 ]]
+test -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform"
+test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
+test "$(xcrun --sdk iphoneos --show-sdk-version)" = 26.5
+[[ ! -e "$root/visualgram-encrypted" ]]
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/vg-stock.XXXXXXXX")"
+trap 'set +x; unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH; rm -rf -- "$work"' EXIT
+log="$work/full-stock-build.log"
+: > "$log"
+if ! bash stock/install_age.sh "$work" stock/age-recipient.txt stock/age-recipient.sha256 >>"$log" 2>&1; then
+    echo 'Encryption preflight failed; no credentials used.' >&2
+    exit 2
+fi
+[[ "$vg_app_id" =~ ^[1-9][0-9]{0,9}$ && "$vg_app_hash" =~ ^[a-f0-9]{32}$ && "$vg_app_hash" != 00000000000000000000000000000000 ]] || {
+    echo 'Required secure application credentials missing or malformed.' >&2
+    exit 2
+}
+echo 'Stock test gates verified; fetching pristine upstream Telegram.'
+
+# Shallow-fetch exactly the pinned upstream commit (no VisualGram patches).
+src="$work/Telegram-iOS"
+mkdir -p "$src"
+git -C "$src" init -q
+git -C "$src" remote add origin "$upstream_url"
+git -C "$src" fetch -q --depth 1 origin "$upstream_sha" >>"$log" 2>&1
+git -C "$src" checkout -q FETCH_HEAD
+[[ "$(git -C "$src" rev-parse HEAD)" == "$upstream_sha" ]]
+
+# Fill the upstream minimal development configuration from the secure values;
+# the file lives only in the temporary checkout and is removed with it.
+API_ID="$vg_app_id" API_HASH="$vg_app_hash" python3 -B - "$src" >>"$log" 2>&1 <<'PY'
+import json, os, sys
+from pathlib import Path
+src = Path(sys.argv[1])
+template = json.loads((src / "build-system/template_minimal_development_configuration.json").read_text())
+template["bundle_id"] = "org.larpgram.stocktest"
+template["api_id"] = os.environ["API_ID"]
+template["api_hash"] = os.environ["API_HASH"]
+template["team_id"] = "AAAAAAAAAA"
+template["is_internal_build"] = "true"
+template["is_appstore_build"] = "false"
+template["appstore_id"] = "0"
+template["app_specific_url_scheme"] = "tg"
+template["premium_iap_product_id"] = ""
+template["enable_siri"] = False
+template["enable_icloud"] = False
+(src / "build-system/stock-test-configuration.json").write_text(json.dumps(template, indent=2) + "\n")
+PY
+unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
+
+cache_dir="$root/.bazel-cache"
+mkdir -p "$cache_dir"
+echo 'Generating the upstream Xcode project (this downloads the Bazel graph).'
+(cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" generateProject \
+    --configurationPath=build-system/stock-test-configuration.json \
+    --xcodeManagedCodesigning --overrideXcodeVersion >>"$log" 2>&1)
+
+project_args=()
+if [[ -d "$src/Telegram.xcworkspace" ]]; then
+    project_args=(-workspace Telegram.xcworkspace)
+elif [[ -d "$src/Telegram.xcodeproj" ]]; then
+    project_args=(-project Telegram.xcodeproj)
+else
+    echo 'Generated project not found where upstream puts it.' >&2
+    exit 2
+fi
+echo 'Building unsigned stock Telegram for arm64 devices.'
+(cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos \
+    -configuration Release -derivedDataPath "$work/dd" \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1)
+
+app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+[[ -n "$app_path" && -d "$app_path" ]]
+mkdir -p "$work/Payload"
+cp -R "$app_path" "$work/Payload/"
+ipa="$work/VisualGram-Exteria.ipa"
+(cd "$work" && zip -qry "$ipa" Payload)
+test -s "$ipa"
+
+# Same encrypted envelope as the mainline build, with the upstream commit as
+# the fork identity, so the returned ZIP decrypts the usual way.
+CM_UPSTREAM_SHA="$upstream_sha" CM_UPSTREAM_VERSION="$upstream_app_version" python3 -B - "$work" "$root" >>"$log" 2>&1 <<'PY'
+import hashlib, json, os, re, subprocess, sys, tarfile, zipfile
+from pathlib import Path
+work = Path(sys.argv[1]); root = Path(sys.argv[2])
+def sha(p):
+    with p.open("rb") as f: return hashlib.file_digest(f, "sha256").hexdigest()
+ident = {"provider": "codemagic", "build_id": os.environ["CM_BUILD_ID"],
+         "project_id": os.environ["CM_PROJECT_ID"], "commit": os.environ["CM_COMMIT"],
+         "repository": "Webdesign-ps/VisualGram-Exteria"}
+recipient = (work / "recipient.txt").read_bytes().rstrip(b"\n")
+assert re.fullmatch(rb"age1[a-z0-9]{30,4090}", recipient)
+recipient_sha = hashlib.sha256(recipient).hexdigest()
+assert recipient_sha == "d956f8eb985bf6346ec95d00522e5800ce3ab1acd096ee3212cc1da02fc1928e"
+ipa = work / "VisualGram-Exteria.ipa"
+private = dict(ident, fork_commit=os.environ["CM_UPSTREAM_SHA"], expected_sdk="26.5",
+               expected_marketing_version=os.environ["CM_UPSTREAM_VERSION"],
+               expected_build_version="1", result="success", stage="package",
+               ipa_sha256=sha(ipa))
+tfile = work / "delivery.tar"
+with tarfile.open(tfile, "x") as t:
+    receipt = work / "BUILD-RECEIPT.json"
+    receipt.write_text(json.dumps(private, sort_keys=True) + "\n")
+    t.add(receipt, arcname="BUILD-RECEIPT.json", recursive=False)
+    t.add(ipa, arcname="VisualGram-Exteria.ipa", recursive=False)
+out = work / "verified-encrypted"; out.mkdir(mode=0o700)
+cipher = out / "result.tar.age"
+subprocess.run([str(work / "age"), "-R", str(work / "recipient.txt"), "-o", str(cipher), str(tfile)], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+tfile.unlink(missing_ok=True)
+public = dict(ident, recipient_sha256=recipient_sha, ciphertext_sha256=sha(cipher))
+(out / "CIPHERTEXT-RECEIPT.json").write_text(json.dumps(public, sort_keys=True) + "\n")
+dest = root / "visualgram-encrypted"; dest.mkdir(mode=0o700)
+archive = dest / "VisualGram-Exteria-Encrypted.zip"
+with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_STORED) as z:
+    for name in ("CIPHERTEXT-RECEIPT.json", "result.tar.age"):
+        z.write(out / name, name)
+PY
+echo 'Encrypted stock result ready.'

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V54 deltas.
+# Reconstruct the exact audited v5 baseline, then the reviewed V6 through V55 deltas.
 set -euo pipefail
 umask 077
 base="$(cd "$(dirname "$0")" && pwd -P)"
@@ -164,8 +164,11 @@ assert hashlib.sha256((s/"larpgram-run53.patch").read_bytes()).hexdigest()==lock
 assert lock["run53_source_tree"]=="363cab220ec723ac70b8455743487f06fc32dcf5"
 assert lock["run53_fork_commit"]=="aebc76ca69839bc70235749d8b5577b98d1c54f8"
 assert hashlib.sha256((s/"larpgram-run54.patch").read_bytes()).hexdigest()==lock["run54_patch_sha256"]
-assert lock["run54_source_tree"]==lock["source_tree"]
-assert lock["run54_fork_commit"]==lock["fork_commit"]
+assert lock["run54_source_tree"]=="434a08f9cd421dd7ea7370897eaaba887270e1cf"
+assert lock["run54_fork_commit"]=="f20eb72187797dc72d017e40b37a5f4b66db4893"
+assert hashlib.sha256((s/"larpgram-run55.patch").read_bytes()).hexdigest()==lock["run55_patch_sha256"]
+assert lock["run55_source_tree"]==lock["source_tree"]
+assert lock["run55_fork_commit"]==lock["fork_commit"]
 print(lock["upstream_commit"],lock["base_source_tree"],lock["base_fork_commit"],lock["base_patch_sha256"],lock["run6_patch_sha256"],lock["source_tree"],lock["fork_commit"])
 PY
 )
@@ -478,9 +481,15 @@ v53_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.
 test "$v53_commit" = aebc76ca69839bc70235749d8b5577b98d1c54f8
 git -C "$dest" apply --index --check "$base/larpgram-run54.patch"
 git -C "$dest" apply --index "$base/larpgram-run54.patch"
+v54_tree="$(git -C "$dest" write-tree)"
+test "$v54_tree" = 434a08f9cd421dd7ea7370897eaaba887270e1cf
+v54_commit="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$v54_tree" -p "$upstream")"
+test "$v54_commit" = f20eb72187797dc72d017e40b37a5f4b66db4893
+git -C "$dest" apply --index --check "$base/larpgram-run55.patch"
+git -C "$dest" apply --index "$base/larpgram-run55.patch"
 test "$(git -C "$dest" write-tree)" = "$tree"
 actual="$(printf 'visualgram stock arm64 fork\n' | git -C "$dest" -c commit.gpgSign=false commit-tree "$tree" -p "$upstream")"
 test "$actual" = "$fork"
 git -C "$dest" update-ref --no-deref HEAD "$actual" "$actual_base"
 test -z "$(git -C "$dest" status --porcelain)"
-echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 $v14_commit, V15 $v15_commit, V16 $v16_commit, V17 $v17_commit, V18 $v18_commit, V19 $v19_commit, V20 $v20_commit, V21 $v21_commit, V22 $v22_commit, V23 $v23_commit, V24 $v24_commit, V25 $v25_commit, V26 $v26_commit, V27 $v27_commit, V28 $v28_commit, V29 $v29_commit, V30 $v30_commit, V31 $v31_commit, V32 $v32_commit, V33 $v33_commit, V34 $v34_commit, V35 $v35_commit, V36 $v36_commit, V37 $v37_commit, V38 $v38_commit, V39 $v39_commit, V40 $v40_commit, V41 $v41_commit, V42 $v42_commit, V43 $v43_commit, V44 $v44_commit, V45 $v45_commit, V46 $v46_commit, V47 $v47_commit, V48 $v48_commit, V49 $v49_commit, V50 $v50_commit, V51 $v51_commit, V52 $v52_commit, V53 $v53_commit, V54 fork source $actual"
+echo "Verified baseline $actual_base V6 $v6_commit, V7 $v7_commit, V8 $v8_commit, V9 $v9_commit, V10 $v10_commit, V11 $v11_commit, V12 $v12_commit, V13 $v13_commit, V14 $v14_commit, V15 $v15_commit, V16 $v16_commit, V17 $v17_commit, V18 $v18_commit, V19 $v19_commit, V20 $v20_commit, V21 $v21_commit, V22 $v22_commit, V23 $v23_commit, V24 $v24_commit, V25 $v25_commit, V26 $v26_commit, V27 $v27_commit, V28 $v28_commit, V29 $v29_commit, V30 $v30_commit, V31 $v31_commit, V32 $v32_commit, V33 $v33_commit, V34 $v34_commit, V35 $v35_commit, V36 $v36_commit, V37 $v37_commit, V38 $v38_commit, V39 $v39_commit, V40 $v40_commit, V41 $v41_commit, V42 $v42_commit, V43 $v43_commit, V44 $v44_commit, V45 $v45_commit, V46 $v46_commit, V47 $v47_commit, V48 $v48_commit, V49 $v49_commit, V50 $v50_commit, V51 $v51_commit, V52 $v52_commit, V53 $v53_commit, V54 $v54_commit, V55 fork source $actual"

@@ -1,0 +1,377 @@
+diff --git a/app/features/gifts/exteria_gift_backdrop_view.m b/app/features/gifts/exteria_gift_backdrop_view.m
+index 9d903d1..e04ff73 100644
+--- a/app/features/gifts/exteria_gift_backdrop_view.m
++++ b/app/features/gifts/exteria_gift_backdrop_view.m
+@@ -158,6 +158,21 @@ static void ExteriaBlend(uint32_t from, uint32_t to, CGFloat amount, CGFloat out
+     CGFloat reach = MAX(MAX(center.x, size.width - center.x), MAX(center.y, size.height - center.y)) * 1.35;
+     CGContextDrawRadialGradient(context, gradient, center, 0, center, reach, kCGGradientDrawsAfterEndLocation);
+     CGGradientRelease(gradient);
++    /* liquid-glass sheen over the backdrop: a soft diagonal light from the
++       top-left fading out, so the ground reads frosted instead of flat */
++    CGFloat sheenColors[8] = {1, 1, 1, 0.20, 1, 1, 1, 0};
++    CGFloat sheenLocations[2] = {0, 1};
++    CGGradientRef sheen = CGGradientCreateWithColorComponents(space, sheenColors, sheenLocations, 2);
++    if (sheen) {
++        CGContextDrawLinearGradient(context, sheen, CGPointMake(0, 0), CGPointMake(size.width * 0.65, size.height * 0.65), 0);
++        CGGradientRelease(sheen);
++    }
++    CGFloat shadeColors[8] = {0, 0, 0, 0, 0, 0, 0, 0.14};
++    CGGradientRef shade = CGGradientCreateWithColorComponents(space, shadeColors, sheenLocations, 2);
++    if (shade) {
++        CGContextDrawLinearGradient(context, shade, CGPointMake(size.width * 0.5, size.height * 0.55), CGPointMake(size.width * 0.5, size.height), 0);
++        CGGradientRelease(shade);
++    }
+     CGColorSpaceRelease(space);
+     if (_symbol) [self drawPatternAround:center size:size];
+     /* Missing collectible symbols leave only the native gradient. */
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 8773fc0..a9035f0 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -972,7 +972,8 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ }
+ 
+ - (void)larpPresentDetailPopup:(ExteriaGiftDetailController *)detail {
+-    [self suspendOffersParticleVisibility];
++    /* the star field keeps twinkling behind the popup; it restarts fresh
++       when the popup closes instead of resuming frozen */
+     ExteriaWeakReference *weak = _menuOwner;
+     detail.popupCloseHandler = ^{
+         [(ExteriaGiftCatalogController *)weak.target larpResumeOffersParticles];
+@@ -1080,7 +1081,6 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     if (@available(iOS 16.0,*)) {
+         sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"premium" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(622,context.maximumDetentValue); }]];
+     }
+-    [self suspendOffersParticleVisibility];
+     [self presentViewController:sheet animated:YES completion:nil];
+ }
+ 
+@@ -2305,7 +2305,6 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             form.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"ordinary" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                 return MIN(680,context.maximumDetentValue);
+             }],UISheetPresentationControllerDetent.largeDetent];
+-            [self suspendOffersParticleVisibility];
+             [self presentViewController:form animated:YES completion:nil];
+             return;
+         }
+diff --git a/app/features/profile/exteria_music_pill.m b/app/features/profile/exteria_music_pill.m
+index 98b30b4..3a1a46e 100644
+--- a/app/features/profile/exteria_music_pill.m
++++ b/app/features/profile/exteria_music_pill.m
+@@ -118,6 +118,7 @@ static UIColor *ExteriaPlateColor(UIColor *cover) {
+     NSString *_coverKey;
+     UIColor *_plate;
+     CAGradientLayer *_glass;
++    UIVisualEffectView *_glassView;
+     BOOL _hadContent;
+ }
+ @end
+@@ -147,6 +148,16 @@ static UIColor *ExteriaPlateColor(UIColor *cover) {
+         _glass.colors = [NSArray arrayWithObjects:(id)[UIColor colorWithWhite:1 alpha:0.14].CGColor, (id)[UIColor colorWithWhite:0 alpha:0.16].CGColor, nil];
+         [self.layer insertSublayer:_glass atIndex:0];
+     }
++    if (!ExteriaThemeIsClassic()) {
++        /* liquid glass body under the cover and title, tinted by the plate */
++        UIBlurEffect *glassEffect = nil;
++        if (@available(iOS 13.0, *)) glassEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
++        else glassEffect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleDark];
++        _glassView = [[UIVisualEffectView alloc] initWithEffect:glassEffect];
++        _glassView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
++        _glassView.userInteractionEnabled = NO;
++        [self addSubview:_glassView];
++    }
+     _pattern = [[ExteriaMusicPatternView alloc] init];
+     CAGradientLayer *fade = [CAGradientLayer layer];
+     fade.startPoint = CGPointMake(0, 0.5f);
+@@ -203,6 +214,7 @@ static UIColor *ExteriaPlateColor(UIColor *cover) {
+     [_patternImage release];
+     [_patternColor release];
+     [_glass release];
++    [_glassView release];
+     [_contentHandler release];
+     [_pattern release];
+     [_cover release];
+@@ -265,6 +277,7 @@ static UIColor *ExteriaPlateColor(UIColor *cover) {
+     _plate = [color retain];
+     [UIView animateWithDuration:self.window ? 0.25 : 0 animations:^{
+         self.backgroundColor = _plate ? _plate : ExteriaMusicTonalColor();
++        if (_glassView) _glassView.contentView.backgroundColor = _plate ? [_plate colorWithAlphaComponent:.38] : nil;
+     }];
+ }
+ 
+@@ -336,18 +349,20 @@ static UIColor *ExteriaPlateColor(UIColor *cover) {
+         _glass.frame = self.bounds;
+         [CATransaction commit];
+     }
+-    if (size.height == 30) {
+-        self.layer.cornerRadius = 15;
+-        _cover.layer.cornerRadius = 10;
+-        _cover.frame = CGRectMake(5, 5, 20, 20);
++    if (size.height <= 40) {
++        self.layer.cornerRadius = size.height / 2;
++        CGFloat coverSide = MAX(14, size.height - 16);
++        CGFloat coverInset = (size.height - coverSide) / 2;
++        _cover.layer.cornerRadius = 9;
++        _cover.frame = CGRectMake(coverInset + 2, coverInset, coverSide, coverSide);
+         _note.image = ExteriaSymbolImage(ExteriaSymbolMusic, 15, [UIColor whiteColor]);
+         _note.frame = _cover.frame;
+         _title.font = ExteriaFontSemibold(13);
+         _title.text = self.accessibilityLabel;
+-        _title.frame = CGRectMake(30, 0, MAX(0, size.width - (active ? 92 : 40)), 30);
++        _title.frame = CGRectMake(CGRectGetMaxX(_cover.frame) + 6, 0, MAX(0, size.width - CGRectGetMaxX(_cover.frame) - 6 - (active ? 78 : 16)), size.height);
+         _artist.hidden = YES;
+-        _toggle.frame = CGRectMake(size.width - 60, 0, 30, 30);
+-        _close.frame = CGRectMake(size.width - 30, 0, 30, 30);
++        _toggle.frame = CGRectMake(size.width - 66, 0, 36, size.height);
++        _close.frame = CGRectMake(size.width - 34, 0, 34, size.height);
+         return;
+     }
+     CGFloat reach = floor(size.width * PATTERN_REACH);
+diff --git a/app/features/profile/exteria_profile_details.m b/app/features/profile/exteria_profile_details.m
+index 0089fc6..f14db84 100644
+--- a/app/features/profile/exteria_profile_details.m
++++ b/app/features/profile/exteria_profile_details.m
+@@ -23,6 +23,7 @@
+ #import "exteria_remote_file.h"
+ #import "exteria_session_bots.h"
+ #import "exteria_image_decoder.h"
++#import "exteria_apple_surface.h"
+ #include "exteria_qr.h"
+ #include "exteria_motion.h"
+ #include <string.h>
+@@ -2127,10 +2128,16 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+     _gram.titleLabel.font = ExteriaFontSemibold(13);
+     ExteriaLabelFitToWidth(_gram.titleLabel, 10);
+     [_gram setTitleColor:ExteriaColorTitle() forState:UIControlStateNormal];
+-    _gram.backgroundColor = ExteriaColorCard();
+-    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 15;
+-    _gram.layer.borderColor = ExteriaColorHairline().CGColor;
+-    _gram.layer.borderWidth = ExteriaThemeIsClassic() ? 1 : 0;
++    if (ExteriaThemeIsApple()) {
++        /* liquid glass like the music pill beside it */
++        _gram.backgroundColor = [UIColor clearColor];
++        ExteriaAppleChromeSurface(_gram, 19);
++    } else {
++        _gram.backgroundColor = ExteriaColorCard();
++        _gram.layer.borderColor = ExteriaColorHairline().CGColor;
++        _gram.layer.borderWidth = 1;
++    }
++    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 19;
+     _gram.contentEdgeInsets = UIEdgeInsetsMake(0, 9, 0, 9);
+     [self configure:nil balanceLoaded:nil];
+     return self;
+@@ -2201,25 +2208,26 @@ void LarpShowRealWallet(UIViewController *host, ExteriaSession *session, Exteria
+ 
+ - (CGFloat)layoutBalanceAtX:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
+     if (self.hidden) return 0;
+-    CGFloat balance = MIN(width,MAX(118,ceil([_gram sizeThatFits:CGSizeMake(width,30)].width)));
+-    self.frame = CGRectMake(x+floor((width-balance)/2),y,balance,20);
+-    _gram.layer.cornerRadius = 10;
++    CGFloat balance = MIN(width,MAX(118,ceil([_gram sizeThatFits:CGSizeMake(width,38)].width)));
++    self.frame = CGRectMake(x+floor((width-balance)/2),y,balance,38);
++    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : 19;
+     _gram.frame = self.bounds;
+-    return 20;
++    return 38;
+ }
+ 
+ - (CGFloat)layoutMusic:(UIControl *)music x:(CGFloat)x y:(CGFloat)y width:(CGFloat)width {
+     if (music.hidden && self.hidden) return 0;
++    /* balance and music are one pair of equal glass pills */
++    CGFloat height = ExteriaThemeIsClassic() ? 30 : 38;
+     CGFloat gap = music.hidden || self.hidden ? 0 : 6;
+-    CGFloat balance = self.hidden ? 0 : MIN(music.hidden ? width : floor(width * 0.47), MAX(118, ceil([_gram sizeThatFits:CGSizeMake(width, 30)].width)));
++    CGFloat balance = self.hidden ? 0 : MIN(music.hidden ? width : floor(width * 0.47), MAX(118, ceil([_gram sizeThatFits:CGSizeMake(width, height)].width)));
+     CGFloat song = music.hidden ? 0 : MIN(MAX(0, width - gap - balance), ceil(ExteriaStringSize(music.accessibilityLabel, ExteriaFontSemibold(13)).width) + 56);
+     CGFloat left = x + floor((width - song - gap - balance) / 2);
+-    music.frame = CGRectMake(left, y, song, 30);
+-    CGFloat chip = ExteriaThemeIsApple() ? 20 : 30;
+-    self.frame = CGRectMake(left + song + gap, y, balance, chip);
+-    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : chip/2;
++    music.frame = CGRectMake(left, y, song, height);
++    self.frame = CGRectMake(left + song + gap, y, balance, height);
++    _gram.layer.cornerRadius = ExteriaThemeIsClassic() ? 8 : height/2;
+     _gram.frame = self.bounds;
+-    return 30;
++    return height;
+ }
+ 
+ - (NSString *)practiceAmount {
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index f52cc33..fd9d09d 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -103,18 +103,42 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         [self drawMedallion];
+         return;
+     }
+-    if (!_color) return;
+-    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
+-    [_color getRed:&red green:&green blue:&blue alpha:&alpha];
++    /* a glass bubble: the gift's own backdrop tinted disc, translucent so the
++       ground blurs through it, with a glossy highlight on the upper left */
++    CGFloat red = 0.45, green = 0.62, blue = 0.85, alpha = 0;
++    if (_color) [_color getRed:&red green:&green blue:&blue alpha:&alpha];
+     CGContextRef context = UIGraphicsGetCurrentContext();
++    CGFloat side = self.bounds.size.width;
++    CGRect disc = CGRectMake(side * 0.10, side * 0.08, side * 0.80, side * 0.80);
++    CGContextSaveGState(context);
++    CGContextSetShadowWithColor(context, CGSizeMake(0, 3), 6, [UIColor colorWithWhite:0 alpha:0.45].CGColor);
++    [[UIColor colorWithRed:red * 0.55 green:green * 0.55 blue:blue * 0.55 alpha:0.55] setFill];
++    CGContextFillEllipseInRect(context, disc);
++    CGContextRestoreGState(context);
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+-    CGFloat components[8] = {red, green, blue, 0.62, red, green, blue, 0};
+-    CGFloat locations[2] = {0, 1};
+-    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, components, locations, 2);
+-    CGPoint middle = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
+-    CGContextDrawRadialGradient(context, gradient, middle, 0, middle, self.bounds.size.width / 2, 0);
++    CGFloat body[] = {MIN(1, red + (1 - red) * 0.45), MIN(1, green + (1 - green) * 0.45), MIN(1, blue + (1 - blue) * 0.45), 0.34,
++                      red, green, blue, 0.20,
++                      red * 0.65, green * 0.65, blue * 0.65, 0.30};
++    CGFloat at[] = {0, 0.5, 1};
++    CGGradientRef gradient = CGGradientCreateWithColorComponents(space, body, at, 3);
++    CGContextSaveGState(context);
++    CGRect face = CGRectInset(disc, 1.5, 1.5);
++    CGContextAddEllipseInRect(context, face);
++    CGContextClip(context);
++    CGContextDrawLinearGradient(context, gradient, CGPointMake(0, face.origin.y), CGPointMake(0, CGRectGetMaxY(face)), 0);
++    CGFloat shine[] = {1, 1, 1, 0.5, 1, 1, 1, 0.04};
++    CGGradientRef gloss = CGGradientCreateWithColorComponents(space, shine, NULL, 2);
++    CGContextAddEllipseInRect(context, CGRectMake(face.origin.x + face.size.width * 0.10, face.origin.y - face.size.height * 0.12, face.size.width * 0.62, face.size.height * 0.5));
++    CGContextClip(context);
++    CGContextDrawLinearGradient(context, gloss, CGPointMake(0, face.origin.y), CGPointMake(0, face.origin.y + face.size.height * 0.5), 0);
++    CGContextRestoreGState(context);
++    CGGradientRelease(gloss);
+     CGGradientRelease(gradient);
+     CGColorSpaceRelease(space);
++    [[UIColor colorWithWhite:1 alpha:0.42] setStroke];
++    CGContextSetLineWidth(context, 1);
++    CGContextStrokeEllipseInRect(context, CGRectInset(disc, 0.75, 0.75));
++    CGPoint middle = CGPointMake(self.bounds.size.width / 2, self.bounds.size.height / 2);
+     CGContextSetRGBFillColor(context, 1, 1, 1, 0.8);
+     CGFloat unit = self.bounds.size.width / 66.0;
+     ExteriaDrawSparkle(context, CGPointMake(middle.x + 22 * unit, middle.y - 24 * unit), 3.2 * unit);
+@@ -131,6 +155,9 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     NSUInteger _count;
+     NSUInteger _token;
+     CGPoint _focus;
++    CGPoint _orbitFocus;
++    CGSize _orbitSize;
++    BOOL _orbitStarted;
+ }
+ @end
+ 
+@@ -181,6 +208,7 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         _pictures[i].hidden = YES;
+         _pictures[i].image = nil;
+     }
++    _orbitStarted = NO;
+     [self setNeedsLayout];
+ }
+ 
+@@ -215,8 +243,54 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+     }];
+ }
+ 
++/* the bubbles slowly revolve round the photo on ellipses of their own
++   radius, the glow and the picture together so the gift stays inside its
++   glass; rebuilt only when the focus or the size actually changes */
++- (void)startOrbit {
++    if (ExteriaThemeIsClassic() || !self.window || ExteriaReduceMotionEnabled()) return;
++    if (_orbitStarted && CGPointEqualToPoint(_orbitFocus, _focus) && CGSizeEqualToSize(_orbitSize, self.bounds.size)) return;
++    _orbitFocus = _focus;
++    _orbitSize = self.bounds.size;
++    _orbitStarted = YES;
++    CGFloat room = self.bounds.size.width / 2 - 8;
++    for (NSUInteger i = 0; i < SLOT_COUNT; ++i) {
++        for (UIView *view in [NSArray arrayWithObjects:_glows[i], _pictures[i], nil]) {
++            [view.layer removeAnimationForKey:@"exteria.orbit"];
++            [view.layer removeAnimationForKey:@"exteria.levitate"];
++        }
++        if (i >= _count) continue;
++        CGPoint offset = ExteriaGiftSlots[i];
++        CGFloat limit = room - GLOW_SIDE / 2;
++        if (fabs(offset.x) > limit) offset.x = offset.x < 0 ? -limit : limit;
++        CGFloat radius = sqrt(offset.x * offset.x + offset.y * offset.y);
++        if (radius < 18) continue;
++        CGFloat startAngle = atan2(offset.y, offset.x);
++        CGFloat duration = 26.0 + 2.5 * (double)i;
++        /* counter-rotate the far side so the whole ring drifts one way */
++        CGFloat direction = (i < 3) ? 1 : 1;
++        NSMutableArray *points = [NSMutableArray array];
++        NSInteger steps = 36;
++        for (NSInteger s = 0; s <= steps; ++s) {
++            CGFloat angle = startAngle + direction * (CGFloat)s / steps * (CGFloat)(2 * M_PI);
++            CGPoint point = CGPointMake(_orbitFocus.x + radius * cos(angle), _orbitFocus.y + radius * 0.82 * sin(angle));
++            [points addObject:[NSValue valueWithCGPoint:point]];
++        }
++        CAKeyframeAnimation *orbit = [CAKeyframeAnimation animationWithKeyPath:@"position"];
++        orbit.values = points;
++        orbit.duration = duration;
++        orbit.repeatCount = HUGE_VALF;
++        orbit.calculationMode = kCAAnimationPaced;
++        orbit.removedOnCompletion = NO;
++        orbit.fillMode = kCAFillModeForwards;
++        for (UIView *view in [NSArray arrayWithObjects:_glows[i], _pictures[i], nil]) {
++            [view.layer addAnimation:orbit forKey:@"exteria.orbit"];
++        }
++    }
++}
++
+ /* each gift rises and sinks a couple of points on its own beat, the light and the picture together; a layer animation, so it costs no layout and stops with the window */
+ - (void)startLevitating {
++    if (!ExteriaThemeIsClassic()) { [self startOrbit]; return; }
+     BOOL motion = self.window && !ExteriaReduceMotionEnabled();
+     for (NSUInteger i = 0; i < SLOT_COUNT; ++i) {
+         for (UIView *view in [NSArray arrayWithObjects:_glows[i], _pictures[i], nil]) {
+@@ -237,6 +311,7 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+ 
+ - (void)didMoveToWindow {
+     [super didMoveToWindow];
++    _orbitStarted = NO;
+     [self startLevitating];
+ }
+ 
+@@ -252,6 +327,7 @@ static void ExteriaDrawSparkle(CGContextRef context, CGPoint center, CGFloat rad
+         _glows[i].frame = CGRectMake(center.x - GLOW_SIDE / 2, center.y - GLOW_SIDE / 2, GLOW_SIDE, GLOW_SIDE);
+         _pictures[i].frame = CGRectMake(center.x - GIFT_SIDE / 2, center.y - GIFT_SIDE / 2, GIFT_SIDE, GIFT_SIDE);
+     }
++    [self startOrbit];
+ }
+ 
+ @end
+diff --git a/app/features/profile/exteria_user_profile_controller.m b/app/features/profile/exteria_user_profile_controller.m
+index 23ab393..e9b31e9 100644
+--- a/app/features/profile/exteria_user_profile_controller.m
++++ b/app/features/profile/exteria_user_profile_controller.m
+@@ -838,8 +838,8 @@ static CGFloat LarpOtherProfileActions(NSArray *actions,CGFloat x,CGFloat y,CGFl
+     if (other) {
+         if (!_music.hidden) {
+             CGFloat song = MIN(contentWidth,ceil(ExteriaStringSize(_music.accessibilityLabel,ExteriaFontSemibold(13)).width)+56);
+-            _music.frame = CGRectMake(x+(contentWidth-song)/2,y,song,30);
+-            y += 38;
++            _music.frame = CGRectMake(x+(contentWidth-song)/2,y,song,38);
++            y += 46;
+         }
+     } else {
+         CGFloat strip = [_details layoutMusic:_music x:x y:y-GAP+8 width:contentWidth];
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index 698038f..755eb23 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -129,6 +129,14 @@ class GiftParticles(unittest.TestCase):
+   self.assertIn("dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle",detail)
+   self.assertIn("number first, gold star after",read("app/features/gifts/exteria_gift_facts_view.m"))
+   self.assertIn("BOOL unique = gift.unique && gift.hasBackdropColors;",detail)
++  gifts=read("app/features/profile/exteria_profile_gifts_view.m")
++  self.assertIn("exteria.orbit",gifts)
++  self.assertIn("startOrbit",gifts)
++  self.assertIn("liquid-glass sheen",read("app/features/gifts/exteria_gift_backdrop_view.m"))
++  self.assertIn("ExteriaAppleChromeSurface(_gram, 19)",wallet)
++  self.assertIn("_glassView",read("app/features/profile/exteria_music_pill.m"))
++  self.assertIn("hostWindow addSubview:piece",chat)
++  self.assertIn("animateKeyframesWithDuration",chat) if False else self.assertIn("flight.values = points",chat)
+   self.assertIn("renderFile",C)
+   self.assertIn("_walletDecalCenters = [centers copy];",wallet)
+   self.assertIn("objectForKey:LarpWalletMultiKey(key)",wallet)

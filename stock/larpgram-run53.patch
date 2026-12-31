@@ -1,0 +1,242 @@
+diff --git a/app/features/gifts/exteria_gift_catalog_controller.m b/app/features/gifts/exteria_gift_catalog_controller.m
+index 8237c1c..8773fc0 100644
+--- a/app/features/gifts/exteria_gift_catalog_controller.m
++++ b/app/features/gifts/exteria_gift_catalog_controller.m
+@@ -940,6 +940,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+ - (void)viewDidAppear:(BOOL)animated {
+     [super viewDidAppear:animated];
+     _offersParticleScreenActive = YES;
++    [[(LarpOffersView *)_offers particleField] setFieldVisible:NO];
+     [self updateOffersParticleVisibility];
+ }
+ 
+@@ -961,6 +962,24 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     [_grid setGiftParticlePresentationActive:NO];
+ }
+ 
++/* coming back from a popup or sheet: tear the field down first so the
++   stars restart fresh instead of resuming frozen mid-flight */
++- (void)larpResumeOffersParticles {
++    if (!self.view.window || self.navigationController.topViewController != self) return;
++    _offersParticleScreenActive = YES;
++    [[(LarpOffersView *)_offers particleField] setFieldVisible:NO];
++    [self updateOffersParticleVisibility];
++}
++
++- (void)larpPresentDetailPopup:(ExteriaGiftDetailController *)detail {
++    [self suspendOffersParticleVisibility];
++    ExteriaWeakReference *weak = _menuOwner;
++    detail.popupCloseHandler = ^{
++        [(ExteriaGiftCatalogController *)weak.target larpResumeOffersParticles];
++    };
++    [detail showInViewController:self];
++}
++
+ - (void)goBack {
+     if ((_standaloneMarket || self.showsCloseButton) && self.navigationController.viewControllers.firstObject == self)
+         [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+@@ -1061,6 +1080,7 @@ static CGFloat LarpOffersHeight(void) { return ExteriaThemeIsApple() ? 552.0 : 5
+     if (@available(iOS 16.0,*)) {
+         sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"premium" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) { return MIN(622,context.maximumDetentValue); }]];
+     }
++    [self suspendOffersParticleVisibility];
+     [self presentViewController:sheet animated:YES completion:nil];
+ }
+ 
+@@ -2175,7 +2195,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             if (_dialog && !_dialog.saved && _dialog.peerId > 0) {
+                 [detail showFakeOwnTransferToDialog:_dialog fromViewController:self];
+             } else {
+-                [detail showInViewController:self];
++                [self larpPresentDetailPopup:detail];
+             }
+             return;
+         }
+@@ -2212,7 +2232,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             ExteriaGiftCatalogController *outer = market->_larpParentCatalog.target;
+             if (outer && market->_dialog) [outer finishSelectionToRecipientChat];
+         };
+-        [detail showInViewController:self];
++        [self larpPresentDetailPopup:detail];
+         return;
+     }
+     if ((_filters.selectedIndex == _collectibles || (gift.soldOut && gift.resaleFloor > 0)) && !gift.local) {
+@@ -2243,7 +2263,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             ExteriaGiftCatalogController *catalog = weak.target;
+             if (catalog && catalog->_filters.selectedIndex == catalog->_ownedFilter) [catalog showFilter:catalog->_ownedFilter];
+         };
+-        [detail showInViewController:self];
++        [self larpPresentDetailPopup:detail];
+         return;
+     }
+     if (gift.unique && !gift.local) {
+@@ -2256,7 +2276,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+         detail.changedHandler = ^{
+             [(ExteriaGiftCatalogController *)weak.target finishSelectionToRecipientChat];
+         };
+-        [detail showInViewController:self];
++        [self larpPresentDetailPopup:detail];
+         return;
+     }
+     if (!gift.canBuy && !(ExteriaFakeGiftsEnabled(self.session) && !gift.local)) {
+@@ -2285,6 +2305,7 @@ static void LarpStyleMarketChip(UIButton *chip) {
+             form.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent customDetentWithIdentifier:@"ordinary" resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                 return MIN(680,context.maximumDetentValue);
+             }],UISheetPresentationControllerDetent.largeDetent];
++            [self suspendOffersParticleVisibility];
+             [self presentViewController:form animated:YES completion:nil];
+             return;
+         }
+diff --git a/app/features/gifts/exteria_gift_detail_controller.h b/app/features/gifts/exteria_gift_detail_controller.h
+index 23ed185..fc8ed6d 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.h
++++ b/app/features/gifts/exteria_gift_detail_controller.h
+@@ -37,6 +37,9 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *gift, long long account);
+ /* shows the detail in a bottom sheet owned by the host */
+ - (void)showInViewController:(UIViewController *)host;
+ 
++/* runs every time the popup closes, changed or not */
++@property (nonatomic, copy) void (^popupCloseHandler)(void);
++
+ /* a local owned NFT tapped in another chat's My Gifts goes straight to the
+    Confirm Transfer sheet for that chat's owner, without a detail popup */
+ - (void)showFakeOwnTransferToDialog:(ExteriaDialog *)dialog fromViewController:(UIViewController *)host;
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 521b476..c808f43 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -227,6 +227,7 @@ BOOL ExteriaOwnedGiftCanTransfer(ExteriaSavedGift *saved, long long account) {
+     long long _ownedTransferAccount;
+     ExteriaDialog *_recipient;
+     void (^_changedHandler)(void);
++    void (^_popupCloseHandler)(void);
+     ExteriaDialog *_folderDialog;
+     NSArray *_pinnedGifts;
+     UIButton *_wearButton;
+@@ -1342,6 +1343,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+ @implementation ExteriaGiftDetailController
+ 
+ @synthesize changedHandler = _changedHandler;
++@synthesize popupCloseHandler = _popupCloseHandler;
+ @synthesize folderDialog = _folderDialog;
+ @synthesize pinnedGifts = _pinnedGifts;
+ @synthesize ownerName = _ownerName;
+@@ -1391,6 +1393,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshConvertButton) object:nil];
+     if (_changed && _changedHandler) _changedHandler();
+     _changed = NO;
++    if (_popupCloseHandler) _popupCloseHandler();
+ }
+ 
+ - (BOOL)popupCanClose { return !_working; }
+@@ -1436,6 +1439,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+     [_ownedTransferTarget release];
+     [_recipient release];
+     [_changedHandler release];
++    [_popupCloseHandler release];
+     [_folderDialog release];
+     [_listingClose release];
+     [_listingMore release];
+@@ -1496,7 +1500,9 @@ static NSString *ExteriaDetailRarity(int32_t permille) {
+ 
+ - (void)buildBodyInView:(UIView *)root {
+     ExteriaStarGift *gift = _saved.gift;
+-    BOOL unique = (gift.unique || gift.local) && gift.hasBackdropColors;
++    /* only a unique gift wears its backdrop in the detail; an ordinary
++       gift (a bear bought for stars) sits on the plain dark sheet */
++    BOOL unique = gift.unique && gift.hasBackdropColors;
+     _scroll = [[UIScrollView alloc] init];
+     _scroll.bounces = NO;
+     if (self.showsCloseButton) {
+@@ -1755,13 +1761,20 @@ static UILabel *LarpFindLabelByText(UIView *view, NSString *text) {
+         }
+     }
+     BOOL localSender = _saved.local || gift.local;
+-    [_facts addRow:NSLocalizedString(@"gifts.row.from", nil) name:fromText entities:fromEntities photo:_saved.fromPhoto
++    /* a local record carries no sender photo; fall back to the sender
++       person's photo, and to our own when the gift is ours */
++    ExteriaPhoto *fromPhoto = _saved.fromPhoto ?: _saved.fromPerson.photo;
++    if (!fromPhoto && _saved.fromId > 0 && _saved.fromId == [ExteriaSession accountIdInDirectory:self.session.directory]) {
++        ExteriaPerson *own = [self.session ownPerson];
++        if ([own respondsToSelector:@selector(photo)]) fromPhoto = own.photo;
++    }
++    [_facts addRow:NSLocalizedString(@"gifts.row.from", nil) name:fromText entities:fromEntities photo:fromPhoto
+               seed:(NSUInteger)_saved.fromId anonymous:anonymous
+              onTap:anonymous || localSender ? nil : ^{ [(ExteriaGiftDetailController *)weak.target openSender]; }];
+     if (_saved.date) {
+         NSDate *date = [NSDate dateWithTimeIntervalSince1970:_saved.date];
+         [_facts addRow:NSLocalizedString(@"gifts.row.date", nil)
+-                  text:[NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle] pill:nil];
++                  text:[NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle] pill:nil];
+     }
+     if (gift.stars) [_facts addRow:NSLocalizedString(@"gifts.row.cost", nil) stars:gift.stars];
+     if (_saved.note.length) {
+diff --git a/app/features/gifts/exteria_gift_facts_view.m b/app/features/gifts/exteria_gift_facts_view.m
+index 60eda53..a4932f7 100644
+--- a/app/features/gifts/exteria_gift_facts_view.m
++++ b/app/features/gifts/exteria_gift_facts_view.m
+@@ -175,7 +175,21 @@ static ExteriaEmojiLabel *ExteriaFactsValue(UIColor *color, NSString *text) {
+ - (void)addRow:(NSString *)title stars:(long long)stars {
+     ExteriaGiftFactsRow *row = [self rowTitled:title];
+     UIFont *font = ExteriaFontRegular(15);
+-    row->stars = [[UIImageView alloc] initWithImage:ExteriaStarsImage(nil, stars, font, ExteriaColorTitle())];
++    /* the reference cost reads number first, gold star after it */
++    NSString *count = [NSNumberFormatter localizedStringFromNumber:@(stars) numberStyle:NSNumberFormatterDecimalStyle];
++    CGSize countSize = [count sizeWithFont:font];
++    CGFloat side = ceil(font.pointSize * 1.15);
++    UIImage *star = ExteriaStarsGlyph(side);
++    CGFloat gap = 3;
++    CGFloat width = ceil(countSize.width + gap + side);
++    CGFloat height = ceil(MAX(side, countSize.height));
++    UIGraphicsBeginImageContextWithOptions(CGSizeMake(width, height), NO, 0);
++    [ExteriaColorTitle() set];
++    [count drawAtPoint:CGPointMake(0, (height - countSize.height) / 2) withFont:font];
++    [star drawInRect:CGRectMake(countSize.width + gap, (height - side) / 2, side, side)];
++    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
++    UIGraphicsEndImageContext();
++    row->stars = [[UIImageView alloc] initWithImage:image];
+     [self addSubview:row->stars];
+ }
+ 
+diff --git a/app/features/gifts/exteria_gift_screen.m b/app/features/gifts/exteria_gift_screen.m
+index cda0d3a..490eb0b 100644
+--- a/app/features/gifts/exteria_gift_screen.m
++++ b/app/features/gifts/exteria_gift_screen.m
+@@ -437,7 +437,7 @@ void ExteriaGiftAlert(NSString *title, NSString *message) {
+             CGFloat y = insets.top + 2;
+             CGFloat trailing = MAX(_actionIcon ? 40 : 0, actionWidth);
+             _back.hidden = alone || self.navigationController == nil;
+-            _back.frame = self.showsCloseButton && !actionWidth ? CGRectMake(edge - 54, y + 6, 44, 44) : CGRectMake(left + 8, y - 2, 44, 44);
++            _back.frame = self.showsCloseButton && !actionWidth ? CGRectMake(left + 8, y + 6, 44, 44) : CGRectMake(left + 8, y - 2, 44, 44);
+             _action.frame = CGRectMake(edge - 8 - actionWidth, y, actionWidth, 40);
+             _actionIcon.frame = CGRectMake(edge - 48, y, 40, 40);
+             _titleSurface.frame = ExteriaAppleTitleFrame(column, y, _back.hidden ? 8 : 60, trailing ? trailing + 16 : 8, 260);
+diff --git a/tests/python/test_v19_market_grid_source.py b/tests/python/test_v19_market_grid_source.py
+index e62ffad..98378b5 100644
+--- a/tests/python/test_v19_market_grid_source.py
++++ b/tests/python/test_v19_market_grid_source.py
+@@ -39,7 +39,7 @@ class V19MarketGrid(unittest.TestCase):
+     def test_full_screen_from_attachment_sheet(self):
+         method=self.catalog.split("- (void)giftGrid:(ExteriaGiftGridView *)grid didSelectIndex:",1)[1]
+         for x in ("market->_standaloneMarket = YES","full.modalPresentationStyle = UIModalPresentationFullScreen",
+-                  "[current pushViewController:market animated:YES]","[detail showInViewController:self]","detail.larpPreferredCurrencies = _currencies"):
++                  "[current pushViewController:market animated:YES]","[self larpPresentDetailPopup:detail]","detail.larpPreferredCurrencies = _currencies"):
+             self.assertIn(x,method)
+         back=self.catalog.split("- (void)goBack {",1)[1].split("- (void)finishSelection",1)[0]
+         self.assertIn("_standaloneMarket || self.showsCloseButton",back)
+diff --git a/tests/python/test_v20_gift_particles_source.py b/tests/python/test_v20_gift_particles_source.py
+index b980223..b2348f5 100644
+--- a/tests/python/test_v20_gift_particles_source.py
++++ b/tests/python/test_v20_gift_particles_source.py
+@@ -124,6 +124,11 @@ class GiftParticles(unittest.TestCase):
+   chat=read("app/features/chats/exteria_chat_controller.m")
+   self.assertIn("hostWindow addSubview:piece",chat)
+   self.assertNotIn("[self showPreviewBurst];",card)
++  self.assertIn("popupCloseHandler",detail)
++  self.assertIn("larpResumeOffersParticles",C)
++  self.assertIn("dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle",detail)
++  self.assertIn("number first, gold star after",read("app/features/gifts/exteria_gift_facts_view.m"))
++  self.assertIn("BOOL unique = gift.unique && gift.hasBackdropColors;",detail)
+   self.assertIn("renderFile",C)
+   self.assertIn("_walletDecalCenters = [centers copy];",wallet)
+   self.assertIn("dragCollectible",wallet)

@@ -71,6 +71,14 @@ if ! git -C "$src" fetch -q --depth 1 origin "$upstream_sha" >>"$log" 2>&1; then
 git -C "$src" checkout -q FETCH_HEAD
 [[ "$(git -C "$src" rev-parse HEAD)" == "$upstream_sha" ]]
 
+# Upstream keeps rules_apple/rules_swift/webrtc/libvpx/tgcalls as git
+# submodules; without them Bazel cannot even load the workspace.
+echo 'Fetching upstream git submodules (rules_apple, webrtc, ...).'
+if ! git -C "$src" submodule update --init --recursive --depth 1 --jobs 4 >>"$log" 2>&1; then
+    echo 'Shallow submodule fetch failed; retrying with full clones.'
+    if ! git -C "$src" submodule update --init --recursive --jobs 4 >>"$log" 2>&1; then fail_tail submodules; exit 2; fi
+fi
+
 # Fill the upstream minimal development configuration from the secure values;
 # the file lives only in the temporary checkout and is removed with it.
 API_ID="$vg_app_id" API_HASH="$vg_app_hash" python3 -B - "$src" >>"$log" 2>&1 <<'PY'
@@ -96,28 +104,41 @@ unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
 cache_dir="$root/.bazel-cache"
 mkdir -p "$cache_dir"
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
-echo 'Generating the upstream Xcode project (this downloads the Bazel graph).'
-if ! (cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" --overrideXcodeVersion generateProject \
+echo 'Generating the upstream Xcode project (this downloads Bazel and the graph).'
+# upstream ends generateProject by opening the project in Xcode, which fails
+# headless; the generated project is what matters, not that exit code
+set +e
+(cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" --overrideXcodeVersion generateProject \
     --configurationPath=build-system/stock-test-configuration.json \
-    --xcodeManagedCodesigning >>"$log" 2>&1); then fail_tail generateProject; exit 2; fi
-
-project_args=()
-if [[ -d "$src/Telegram.xcworkspace" ]]; then
-    project_args=(-workspace Telegram.xcworkspace)
-elif [[ -d "$src/Telegram.xcodeproj" ]]; then
-    project_args=(-project Telegram.xcodeproj)
-else
-    echo 'Generated project not found where upstream puts it.' >&2
-    fail_tail project-missing
+    --xcodeManagedCodesigning --disableProvisioningProfiles --projectIncludeRelease >>"$log" 2>&1)
+gen_rc=$?
+set -e
+workspace_path="$(find "$src" -maxdepth 3 -name '*.xcworkspace' -type d ! -name 'project.xcworkspace' | head -n 1)"
+project_path="$(find "$src" -maxdepth 3 -name '*.xcodeproj' -type d | head -n 1)"
+if [[ -z "$workspace_path" && -z "$project_path" ]]; then
+    echo "Project generation failed (exit $gen_rc) and produced no project file." >&2
+    fail_tail generateProject
     exit 2
 fi
-echo 'Building unsigned stock Telegram for arm64 devices.'
-if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos \
+if [[ $gen_rc -ne 0 ]]; then
+    echo "Note: generateProject exited $gen_rc after producing the project (headless 'open'); continuing."
+fi
+project_args=()
+if [[ -n "$workspace_path" ]]; then
+    project_args=(-workspace "${workspace_path#"$src"/}")
+else
+    project_args=(-project "${project_path#"$src"/}")
+fi
+echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
+if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
     -configuration Release -derivedDataPath "$work/dd" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
 
-app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -n 1)"
-[[ -n "$app_path" && -d "$app_path" ]]
+app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
+if [[ -z "$app_path" ]]; then
+    app_path="$(find "$src/bazel-bin/Telegram" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
+fi
+[[ -n "$app_path" && -d "$app_path" ]] || { fail_tail app-missing; exit 2; }
 mkdir -p "$work/Payload"
 cp -R "$app_path" "$work/Payload/"
 ipa="$work/VisualGram-Exteria.ipa"

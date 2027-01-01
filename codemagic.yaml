@@ -22,7 +22,7 @@ workflows:
   stock-telegram-test:
     name: Stock Telegram Test - private IPA
     instance_type: mac_mini_m2
-    max_build_duration: 120
+    max_build_duration: 240
     environment:
       groups:
         - visualgram_credentials

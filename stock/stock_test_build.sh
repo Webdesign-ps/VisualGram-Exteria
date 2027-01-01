@@ -150,14 +150,12 @@ cp "$work/stock.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profil
 cp "$work/stock.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/5A17C09A-2031-4B6E-9F2D-77C0FFEE1234.mobileprovision"
 security cms -D -i "$work/stock.mobileprovision" >>"$log" 2>&1 || { fail_tail profile-verify; exit 2; }
 
-cache_dir="$root/.bazel-cache"
-mkdir -p "$cache_dir"
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
 echo 'Generating the upstream Xcode project (this downloads Bazel and the graph).'
 # upstream ends generateProject by opening the project in Xcode, which fails
 # headless; the generated project is what matters, not that exit code
 set +e
-(cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" --overrideXcodeVersion generateProject \
+(cd "$src" && python3 build-system/Make/Make.py --overrideXcodeVersion generateProject \
     --configurationPath=build-system/stock-test-configuration.json \
     --xcodeManagedCodesigning --projectIncludeRelease >>"$log" 2>&1)
 gen_rc=$?
@@ -178,10 +176,11 @@ if [[ -n "$workspace_path" ]]; then
 else
     project_args=(-project "${project_path#"$src"/}")
 fi
-# the build machine has 8 GB of RAM; cap Bazel parallelism so the Swift
-# compile wave does not get the machine OOM-killed mid-build
+# the build machine has 8 GB of RAM; cap Bazel parallelism at 6 so the Swift
+# compile wave does not get the machine OOM-killed mid-build (4 measured
+# roughly half the throughput of uncapped in earlier runs)
 if [[ -f "$src/xcodeproj.bazelrc" ]]; then
-    printf 'build --jobs=4\n' >> "$src/xcodeproj.bazelrc"
+    printf 'build --jobs=6\n' >> "$src/xcodeproj.bazelrc"
 fi
 # Xcode 27 ships the Metal compiler as a downloadable component that is not
 # preinstalled on the build machine; without it every MetalCompile fails.

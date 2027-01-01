@@ -141,6 +141,19 @@ fi
 # preinstalled on the build machine; without it every MetalCompile fails.
 echo 'Ensuring the Metal toolchain component is installed (Xcode 27 component).'
 xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || sudo xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || { fail_tail metal-toolchain; exit 2; }
+# The TDLib CMake sub-build launches the compiler through ccache, which the
+# build image does not have (Bazel actions run with a PATH that would not see
+# a Homebrew prefix either, so park the binary in /usr/local/bin).
+if [[ ! -x /usr/local/bin/ccache ]]; then
+    echo 'Installing ccache for the TDLib sub-build.'
+    if command -v brew >/dev/null 2>&1; then
+        brew install ccache >>"$log" 2>&1 || true
+    fi
+    ccache_bin="$(command -v ccache || true)"
+    if [[ -n "$ccache_bin" && "$ccache_bin" != /usr/local/bin/ccache ]]; then
+        sudo cp "$ccache_bin" /usr/local/bin/ccache >>"$log" 2>&1 || cp "$ccache_bin" /usr/local/bin/ccache >>"$log" 2>&1 || true
+    fi
+fi
 echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
 if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
     -configuration Release -derivedDataPath "$work/dd" \

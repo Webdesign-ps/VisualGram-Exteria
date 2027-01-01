@@ -136,6 +136,12 @@ fi
 # compile wave does not get the machine OOM-killed mid-build
 if [[ -f "$src/xcodeproj.bazelrc" ]]; then
     printf 'build --jobs=4\n' >> "$src/xcodeproj.bazelrc"
+    # Make.py's --disableProvisioningProfiles never becomes a Bazel define
+    # (generateProject drops it), so without this the app target resolves the
+    # Xcode-managed provisioning profile and fails on this machine, which has
+    # no profile for the test bundle id/team; the define makes every
+    # provisioning_profile select in Telegram/BUILD resolve to None
+    printf 'build --//Telegram:disableProvisioningProfiles\n' >> "$src/xcodeproj.bazelrc"
 fi
 # Xcode 27 ships the Metal compiler as a downloadable component that is not
 # preinstalled on the build machine; without it every MetalCompile fails.
@@ -172,6 +178,11 @@ if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneo
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
 
 app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
+if [[ -z "$app_path" ]]; then
+    # in Bazel-integration mode the bundle lands deep in the bazel-out farm
+    # inside DerivedData rather than at the Products top level
+    app_path="$(find "$work/dd" -name 'Telegram.app' -type d 2>/dev/null | head -n 1)"
+fi
 if [[ -z "$app_path" ]]; then
     app_path="$(find "$src/bazel-bin/Telegram" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
 fi

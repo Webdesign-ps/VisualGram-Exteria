@@ -49,7 +49,10 @@ log="$work/full-stock-build.log"
 : > "$log"
 fail_tail() {
     echo "--- stock build log tail ($1) ---"
-    tail -n 150 "$log" 2>/dev/null | sed -E 's/\b[0-9a-f]{32}\b/***/g'
+    echo "--- first 'error:' lines in the full log ---"
+    grep -n "error:" "$log" 2>/dev/null | head -n 60 | sed -E 's/\b[0-9a-f]{32}\b/***/g' || true
+    echo "--- last 300 log lines ---"
+    tail -n 300 "$log" 2>/dev/null | sed -E 's/\b[0-9a-f]{32}\b/***/g'
     echo "--- end log tail ---"
 }
 if ! bash stock/install_age.sh "$work" stock/age-recipient.txt stock/age-recipient.sha256 >>"$log" 2>&1; then
@@ -128,6 +131,11 @@ if [[ -n "$workspace_path" ]]; then
     project_args=(-workspace "${workspace_path#"$src"/}")
 else
     project_args=(-project "${project_path#"$src"/}")
+fi
+# the build machine has 8 GB of RAM; cap Bazel parallelism so the Swift
+# compile wave does not get the machine OOM-killed mid-build
+if [[ -f "$src/xcodeproj.bazelrc" ]]; then
+    printf 'build --jobs=4\n' >> "$src/xcodeproj.bazelrc"
 fi
 echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
 if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \

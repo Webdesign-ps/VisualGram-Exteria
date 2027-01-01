@@ -137,6 +137,10 @@ fi
 if [[ -f "$src/xcodeproj.bazelrc" ]]; then
     printf 'build --jobs=4\n' >> "$src/xcodeproj.bazelrc"
 fi
+# Xcode 27 ships the Metal compiler as a downloadable component that is not
+# preinstalled on the build machine; without it every MetalCompile fails.
+echo 'Ensuring the Metal toolchain component is installed (Xcode 27 component).'
+xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || sudo xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || { fail_tail metal-toolchain; exit 2; }
 echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
 if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
     -configuration Release -derivedDataPath "$work/dd" \

@@ -148,6 +148,19 @@ PY
 openssl smime -sign -binary -in "$work/stock-profile.plist" -signer "$work/stock-profile-cert.pem" -inkey "$work/stock-profile-key.pem" -outform DER -out "$work/stock.mobileprovision" -nodetach -nosmimecap >>"$log" 2>&1 || { fail_tail profile-sign; exit 2; }
 cp "$work/stock.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/5A17C09A-2031-4B6E-9F2D-77C0FFEE1234.mobileprovision"
 cp "$work/stock.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/5A17C09A-2031-4B6E-9F2D-77C0FFEE1234.mobileprovision"
+# the bundling step signs with the identity whose certificate is inside the
+# profile, matched by SHA1 fingerprint against `security find-identity`;
+# import our cert+key into a keychain on the search list so it can be found
+echo 'Importing the profile signing identity into a build keychain.'
+keychain="$work/stock-signing.keychain-db"
+security create-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || { fail_tail keychain-create; exit 2; }
+security set-keychain-settings -lut 21600 "$keychain" >>"$log" 2>&1 || true
+security unlock-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || { fail_tail keychain-unlock; exit 2; }
+openssl pkcs12 -export -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || { fail_tail p12-export; exit 2; }
+security import "$work/stock-profile.p12" -k "$keychain" -P "stocktest" -A >>"$log" 2>&1 || { fail_tail keychain-import; exit 2; }
+security list-keychains -s "$keychain" "$HOME/Library/Keychains/login.keychain-db" >>"$log" 2>&1 || security list-keychains -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
+cert_sha="$(openssl x509 -in "$work/stock-profile-cert.pem" -noout -sha1 -fingerprint | sed 's/.*=//; s/://g')"
+security find-identity -p codesigning 2>&1 | grep -qi "$cert_sha" >>"$log" 2>&1 || { fail_tail keychain-verify; exit 2; }
 security cms -D -i "$work/stock.mobileprovision" >>"$log" 2>&1 || { fail_tail profile-verify; exit 2; }
 
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"

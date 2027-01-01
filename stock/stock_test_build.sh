@@ -104,6 +104,46 @@ template["enable_icloud"] = False
 PY
 unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
 
+# rules_apple resolves the app's Xcode-managed provisioning profile through a
+# local finder that matches on the profile Name and TeamIdentifier inside
+# ~/Library/MobileDevice/Provisioning Profiles (or the Xcode user-data
+# equivalent). This machine has no profile for our test bundle id/team and a
+# device build may not omit one, so craft a self-signed development profile
+# with exactly the Name/team the finder checks for and install it in both
+# searched directories before any Bazel invocation can cache the glob.
+echo 'Creating the local provisioning profile the finder looks for.'
+mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+openssl req -x509 -newkey rsa:2048 -keyout "$work/stock-profile-key.pem" -out "$work/stock-profile-cert.pem" -days 365 -nodes -subj "/CN=Stock Test Signing" >>"$log" 2>&1 || { fail_tail profile-cert; exit 2; }
+openssl x509 -in "$work/stock-profile-cert.pem" -outform DER -out "$work/stock-profile-cert.der" >>"$log" 2>&1 || { fail_tail profile-cert-der; exit 2; }
+python3 -B - "$work" <<'PY' >>"$log" 2>&1 || { fail_tail profile-plist; exit 2; }
+import datetime, plistlib, sys
+from pathlib import Path
+work = Path(sys.argv[1])
+now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+profile = {
+    "Name": "iOS Team Provisioning Profile: org.larpgram.stocktest",
+    "UUID": "5A17C09A-2031-4B6E-9F2D-77C0FFEE1234",
+    "TeamIdentifier": ["AAAAAAAAAA"],
+    "TeamName": "Stock Test",
+    "CreationDate": now,
+    "ExpirationDate": now + datetime.timedelta(days=365),
+    "ApplicationIdentifierPrefix": ["AAAAAAAAAA"],
+    "DeveloperCertificates": [(work / "stock-profile-cert.der").read_bytes()],
+    "Entitlements": {
+        "application-identifier": "AAAAAAAAAA.org.larpgram.stocktest",
+        "get-task-allow": True,
+        "aps-environment": "development",
+    },
+    "ProvisionedDevices": ["0000000000000000000000000000000000000000"],
+    "Platform": ["iOS"],
+}
+(work / "stock-profile.plist").write_bytes(plistlib.dumps(profile))
+PY
+openssl smime -sign -binary -in "$work/stock-profile.plist" -signer "$work/stock-profile-cert.pem" -inkey "$work/stock-profile-key.pem" -outform DER -out "$work/stock.mobileprovision" -nodetach -nosmimecap >>"$log" 2>&1 || { fail_tail profile-sign; exit 2; }
+cp "$work/stock.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/5A17C09A-2031-4B6E-9F2D-77C0FFEE1234.mobileprovision"
+cp "$work/stock.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/5A17C09A-2031-4B6E-9F2D-77C0FFEE1234.mobileprovision"
+security cms -D -i "$work/stock.mobileprovision" >>"$log" 2>&1 || { fail_tail profile-verify; exit 2; }
+
 cache_dir="$root/.bazel-cache"
 mkdir -p "$cache_dir"
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
@@ -113,7 +153,7 @@ echo 'Generating the upstream Xcode project (this downloads Bazel and the graph)
 set +e
 (cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" --overrideXcodeVersion generateProject \
     --configurationPath=build-system/stock-test-configuration.json \
-    --xcodeManagedCodesigning --disableProvisioningProfiles --projectIncludeRelease >>"$log" 2>&1)
+    --xcodeManagedCodesigning --projectIncludeRelease >>"$log" 2>&1)
 gen_rc=$?
 set -e
 workspace_path="$(find "$src" -maxdepth 3 -name '*.xcworkspace' -type d ! -name 'project.xcworkspace' | head -n 1 || true)"
@@ -136,12 +176,6 @@ fi
 # compile wave does not get the machine OOM-killed mid-build
 if [[ -f "$src/xcodeproj.bazelrc" ]]; then
     printf 'build --jobs=4\n' >> "$src/xcodeproj.bazelrc"
-    # Make.py's --disableProvisioningProfiles never becomes a Bazel define
-    # (generateProject drops it), so without this the app target resolves the
-    # Xcode-managed provisioning profile and fails on this machine, which has
-    # no profile for the test bundle id/team; the define makes every
-    # provisioning_profile select in Telegram/BUILD resolve to None
-    printf 'build --//Telegram:disableProvisioningProfiles\n' >> "$src/xcodeproj.bazelrc"
 fi
 # Xcode 27 ships the Metal compiler as a downloadable component that is not
 # preinstalled on the build machine; without it every MetalCompile fails.

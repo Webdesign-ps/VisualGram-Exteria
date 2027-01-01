@@ -47,6 +47,11 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/vg-stock.XXXXXXXX")"
 trap 'set +x; unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH; rm -rf -- "$work"' EXIT
 log="$work/full-stock-build.log"
 : > "$log"
+fail_tail() {
+    echo "--- stock build log tail ($1) ---"
+    tail -n 150 "$log" 2>/dev/null | sed -E 's/\b[0-9a-f]{32}\b/***/g'
+    echo "--- end log tail ---"
+}
 if ! bash stock/install_age.sh "$work" stock/age-recipient.txt stock/age-recipient.sha256 >>"$log" 2>&1; then
     echo 'Encryption preflight failed; no credentials used.' >&2
     exit 2
@@ -62,7 +67,7 @@ src="$work/Telegram-iOS"
 mkdir -p "$src"
 git -C "$src" init -q
 git -C "$src" remote add origin "$upstream_url"
-git -C "$src" fetch -q --depth 1 origin "$upstream_sha" >>"$log" 2>&1
+if ! git -C "$src" fetch -q --depth 1 origin "$upstream_sha" >>"$log" 2>&1; then fail_tail fetch; exit 2; fi
 git -C "$src" checkout -q FETCH_HEAD
 [[ "$(git -C "$src" rev-parse HEAD)" == "$upstream_sha" ]]
 
@@ -90,10 +95,11 @@ unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
 
 cache_dir="$root/.bazel-cache"
 mkdir -p "$cache_dir"
+echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
 echo 'Generating the upstream Xcode project (this downloads the Bazel graph).'
-(cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" generateProject \
+if ! (cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" generateProject \
     --configurationPath=build-system/stock-test-configuration.json \
-    --xcodeManagedCodesigning --overrideXcodeVersion >>"$log" 2>&1)
+    --xcodeManagedCodesigning --overrideXcodeVersion >>"$log" 2>&1); then fail_tail generateProject; exit 2; fi
 
 project_args=()
 if [[ -d "$src/Telegram.xcworkspace" ]]; then
@@ -102,12 +108,13 @@ elif [[ -d "$src/Telegram.xcodeproj" ]]; then
     project_args=(-project Telegram.xcodeproj)
 else
     echo 'Generated project not found where upstream puts it.' >&2
+    fail_tail project-missing
     exit 2
 fi
 echo 'Building unsigned stock Telegram for arm64 devices.'
-(cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos \
+if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos \
     -configuration Release -derivedDataPath "$work/dd" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1)
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
 
 app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -n 1)"
 [[ -n "$app_path" && -d "$app_path" ]]
@@ -119,7 +126,7 @@ test -s "$ipa"
 
 # Same encrypted envelope as the mainline build, with the upstream commit as
 # the fork identity, so the returned ZIP decrypts the usual way.
-CM_UPSTREAM_SHA="$upstream_sha" CM_UPSTREAM_VERSION="$upstream_app_version" CM_SDK_VERSION="$sdk_version" python3 -B - "$work" "$root" >>"$log" 2>&1 <<'PY'
+if ! CM_UPSTREAM_SHA="$upstream_sha" CM_UPSTREAM_VERSION="$upstream_app_version" CM_SDK_VERSION="$sdk_version" python3 -B - "$work" "$root" >>"$log" 2>&1 <<'PY'
 import hashlib, json, os, re, subprocess, sys, tarfile, zipfile
 from pathlib import Path
 work = Path(sys.argv[1]); root = Path(sys.argv[2])
@@ -155,4 +162,5 @@ with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_STORED) as z:
     for name in ("CIPHERTEXT-RECEIPT.json", "result.tar.age"):
         z.write(out / name, name)
 PY
+then fail_tail envelope; exit 2; fi
 echo 'Encrypted stock result ready.'

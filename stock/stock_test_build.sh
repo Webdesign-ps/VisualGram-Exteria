@@ -135,6 +135,8 @@ profile = {
     "DeveloperCertificates": [(work / "stock-profile-cert.der").read_bytes()],
     "Entitlements": {
         "application-identifier": "AAAAAAAAAA.org.larpgram.stocktest",
+        "com.apple.developer.team-identifier": "AAAAAAAAAA",
+        "com.apple.security.application-groups": ["group.org.larpgram.stocktest"],
         "get-task-allow": True,
         "aps-environment": "development",
     },

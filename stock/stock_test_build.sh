@@ -176,12 +176,8 @@ if [[ -n "$workspace_path" ]]; then
 else
     project_args=(-project "${project_path#"$src"/}")
 fi
-# the build machine has 8 GB of RAM; cap Bazel parallelism at 6 so the Swift
-# compile wave does not get the machine OOM-killed mid-build (4 measured
-# roughly half the throughput of uncapped in earlier runs)
-if [[ -f "$src/xcodeproj.bazelrc" ]]; then
-    printf 'build --jobs=6\n' >> "$src/xcodeproj.bazelrc"
-fi
+# no Bazel job cap: the Debug configuration below compiles without
+# whole-module optimization, which is both faster and lighter than Release
 # Xcode 27 ships the Metal compiler as a downloadable component that is not
 # preinstalled on the build machine; without it every MetalCompile fails.
 echo 'Ensuring the Metal toolchain component is installed (Xcode 27 component).'
@@ -211,12 +207,15 @@ fi
 # seconds instead of deep into the build
 printf 'kernel void f(device float *a) { a[0] = 1.0; }\n' | xcrun metal -c -x metal - -o "$work/metal-smoke.air" >>"$log" 2>&1 || { fail_tail metal-smoke; exit 2; }
 test -s "$work/metal-smoke.air" || { fail_tail metal-smoke-empty; exit 2; }
-echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
+# Debug, not Release: this build exists only as a visual reference, and the
+# optimized configuration does not fit Codemagic's hard 120-minute cap from a
+# cold cache while the unoptimized one compiles several times faster
+echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices (Debug)."
 if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
-    -configuration Release -derivedDataPath "$work/dd" \
+    -configuration Debug -derivedDataPath "$work/dd" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
 
-app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
+app_path="$(find "$work/dd/Build/Products/Debug-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
 if [[ -z "$app_path" ]]; then
     # in Bazel-integration mode the bundle lands deep in the bazel-out farm
     # inside DerivedData rather than at the Products top level

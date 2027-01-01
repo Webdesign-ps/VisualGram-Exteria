@@ -151,8 +151,10 @@ if [[ ! -x /usr/local/bin/ccache ]]; then
     curl -fsSL --max-time 120 -o "$ccache_tar" https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz >>"$log" 2>&1 || { fail_tail ccache-download; exit 2; }
     printf '%s  %s\n' 'de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72' "$ccache_tar" | shasum -a 256 -c >>"$log" 2>&1 || { fail_tail ccache-sha; exit 2; }
     tar -xzf "$ccache_tar" -C "$work" >>"$log" 2>&1 || { fail_tail ccache-extract; exit 2; }
-    sudo rm -f /usr/local/bin/ccache >>"$log" 2>&1 || true
-    sudo cp "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || cp "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || { fail_tail ccache-install; exit 2; }
+    rm -f /usr/local/bin/ccache >>"$log" 2>&1 || sudo rm -f /usr/local/bin/ccache >>"$log" 2>&1 || true
+    # plain install first so the binary stays builder-owned; -m 755 beats the
+    # script umask 077, which made a sudo-copied binary root-only and unusable
+    install -m 755 "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || sudo install -m 755 "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || { fail_tail ccache-install; exit 2; }
 fi
 [[ -x /usr/local/bin/ccache ]] || { echo 'ccache still missing after install.' >&2; exit 2; }
 /usr/local/bin/ccache --version >>"$log" 2>&1 || { fail_tail ccache-version; exit 2; }

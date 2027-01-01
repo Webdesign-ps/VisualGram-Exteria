@@ -97,9 +97,9 @@ cache_dir="$root/.bazel-cache"
 mkdir -p "$cache_dir"
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
 echo 'Generating the upstream Xcode project (this downloads the Bazel graph).'
-if ! (cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" generateProject \
+if ! (cd "$src" && python3 build-system/Make/Make.py --cacheDir="$cache_dir" --overrideXcodeVersion generateProject \
     --configurationPath=build-system/stock-test-configuration.json \
-    --xcodeManagedCodesigning --overrideXcodeVersion >>"$log" 2>&1); then fail_tail generateProject; exit 2; fi
+    --xcodeManagedCodesigning >>"$log" 2>&1); then fail_tail generateProject; exit 2; fi
 
 project_args=()
 if [[ -d "$src/Telegram.xcworkspace" ]]; then

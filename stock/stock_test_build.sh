@@ -122,11 +122,15 @@ work = Path(sys.argv[1])
 now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 profile = {
     "Name": "iOS Team Provisioning Profile: org.larpgram.stocktest",
+    "AppIDName": "XC org.larpgram.stocktest",
     "UUID": "5A17C09A-2031-4B6E-9F2D-77C0FFEE1234",
     "TeamIdentifier": ["AAAAAAAAAA"],
     "TeamName": "Stock Test",
     "CreationDate": now,
     "ExpirationDate": now + datetime.timedelta(days=365),
+    "TimeToLive": 364,
+    "Version": 1,
+    "IsXcodeManaged": True,
     "ApplicationIdentifierPrefix": ["AAAAAAAAAA"],
     "DeveloperCertificates": [(work / "stock-profile-cert.der").read_bytes()],
     "Entitlements": {

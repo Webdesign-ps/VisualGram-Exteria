@@ -141,19 +141,29 @@ fi
 # preinstalled on the build machine; without it every MetalCompile fails.
 echo 'Ensuring the Metal toolchain component is installed (Xcode 27 component).'
 xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || sudo xcodebuild -downloadComponent MetalToolchain >>"$log" 2>&1 || { fail_tail metal-toolchain; exit 2; }
-# The TDLib CMake sub-build launches the compiler through ccache, which the
-# build image does not have (Bazel actions run with a PATH that would not see
-# a Homebrew prefix either, so park the binary in /usr/local/bin).
+# The TDLib CMake sub-build launches the compiler through ccache when it
+# finds one, but the image has none usable (and Bazel actions would not see a
+# Homebrew prefix anyway), so park the pinned darwin binary in /usr/local/bin
+# where every action PATH looks first.
 if [[ ! -x /usr/local/bin/ccache ]]; then
-    echo 'Installing ccache for the TDLib sub-build.'
-    if command -v brew >/dev/null 2>&1; then
-        brew install ccache >>"$log" 2>&1 || true
-    fi
-    ccache_bin="$(command -v ccache || true)"
-    if [[ -n "$ccache_bin" && "$ccache_bin" != /usr/local/bin/ccache ]]; then
-        sudo cp "$ccache_bin" /usr/local/bin/ccache >>"$log" 2>&1 || cp "$ccache_bin" /usr/local/bin/ccache >>"$log" 2>&1 || true
-    fi
+    echo 'Installing ccache (pinned darwin binary) for the TDLib sub-build.'
+    ccache_tar="$work/ccache-4.14.4-darwin.tar.gz"
+    curl -fsSL --max-time 120 -o "$ccache_tar" https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz >>"$log" 2>&1 || { fail_tail ccache-download; exit 2; }
+    printf '%s  %s\n' 'de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72' "$ccache_tar" | shasum -a 256 -c >>"$log" 2>&1 || { fail_tail ccache-sha; exit 2; }
+    tar -xzf "$ccache_tar" -C "$work" >>"$log" 2>&1 || { fail_tail ccache-extract; exit 2; }
+    sudo rm -f /usr/local/bin/ccache >>"$log" 2>&1 || true
+    sudo cp "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || cp "$work/ccache-4.14.4-darwin/ccache" /usr/local/bin/ccache >>"$log" 2>&1 || { fail_tail ccache-install; exit 2; }
 fi
+[[ -x /usr/local/bin/ccache ]] || { echo 'ccache still missing after install.' >&2; exit 2; }
+/usr/local/bin/ccache --version >>"$log" 2>&1 || { fail_tail ccache-version; exit 2; }
+# the TDLib script sizes its make jobs with sysctl, which Bazel action PATHs lack
+if [[ -x /usr/sbin/sysctl && ! -x /usr/local/bin/sysctl ]]; then
+    sudo ln -sf /usr/sbin/sysctl /usr/local/bin/sysctl >>"$log" 2>&1 || true
+fi
+# smoke-compile a trivial kernel now so a missing Metal toolchain fails in
+# seconds instead of deep into the build
+printf 'kernel void f(device float *a) { a[0] = 1.0; }\n' | xcrun metal -c -x metal - -o "$work/metal-smoke.air" >>"$log" 2>&1 || { fail_tail metal-smoke; exit 2; }
+test -s "$work/metal-smoke.air" || { fail_tail metal-smoke-empty; exit 2; }
 echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices."
 if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
     -configuration Release -derivedDataPath "$work/dd" \

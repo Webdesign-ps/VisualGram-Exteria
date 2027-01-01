@@ -116,8 +116,8 @@ set +e
     --xcodeManagedCodesigning --disableProvisioningProfiles --projectIncludeRelease >>"$log" 2>&1)
 gen_rc=$?
 set -e
-workspace_path="$(find "$src" -maxdepth 3 -name '*.xcworkspace' -type d ! -name 'project.xcworkspace' | head -n 1)"
-project_path="$(find "$src" -maxdepth 3 -name '*.xcodeproj' -type d | head -n 1)"
+workspace_path="$(find "$src" -maxdepth 3 -name '*.xcworkspace' -type d ! -name 'project.xcworkspace' | head -n 1 || true)"
+project_path="$(find "$src" -maxdepth 3 -name '*.xcodeproj' -type d | head -n 1 || true)"
 if [[ -z "$workspace_path" && -z "$project_path" ]]; then
     echo "Project generation failed (exit $gen_rc) and produced no project file." >&2
     fail_tail generateProject
@@ -177,14 +177,14 @@ if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneo
     -configuration Release -derivedDataPath "$work/dd" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
 
-app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
+app_path="$(find "$work/dd/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
 if [[ -z "$app_path" ]]; then
     # in Bazel-integration mode the bundle lands deep in the bazel-out farm
     # inside DerivedData rather than at the Products top level
-    app_path="$(find "$work/dd" -name 'Telegram.app' -type d 2>/dev/null | head -n 1)"
+    app_path="$(find "$work/dd" -name 'Telegram.app' -type d 2>/dev/null | head -n 1 || true)"
 fi
 if [[ -z "$app_path" ]]; then
-    app_path="$(find "$src/bazel-bin/Telegram" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1)"
+    app_path="$(find "$src/bazel-bin/Telegram" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
 fi
 [[ -n "$app_path" && -d "$app_path" ]] || { fail_tail app-missing; exit 2; }
 mkdir -p "$work/Payload"
@@ -192,6 +192,15 @@ cp -R "$app_path" "$work/Payload/"
 ipa="$work/VisualGram-Exteria.ipa"
 (cd "$work" && zip -qry "$ipa" Payload)
 test -s "$ipa"
+# never ship an empty shell: the bundle and its executable must be inside
+if ! python3 -B - "$ipa" <<'PY' >>"$log" 2>&1
+import sys, zipfile
+names = zipfile.ZipFile(sys.argv[1]).namelist()
+ok = any(n.endswith('.app/Telegram') for n in names) and any(n.endswith('.app/Info.plist') for n in names)
+print('IPA payload check:', ok)
+sys.exit(0 if ok else 1)
+PY
+then fail_tail ipa-check; exit 2; fi
 
 # Same encrypted envelope as the mainline build, with the upstream commit as
 # the fork identity, so the returned ZIP decrypts the usual way.

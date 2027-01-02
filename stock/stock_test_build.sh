@@ -186,31 +186,12 @@ printf '%s' "$identities_out" | grep -qi "$cert_sha" || { fail_tail keychain-ver
 security cms -D -i "$work/stock.mobileprovision" >>"$log" 2>&1 || { fail_tail profile-verify; exit 2; }
 
 echo "Diagnostics: macOS $(sw_vers -productVersion 2>/dev/null) / $(xcodebuild -version 2>/dev/null | head -n 1) / SDK $sdk_version / $(python3 --version 2>&1)"
-echo 'Generating the upstream Xcode project (this downloads Bazel and the graph).'
-# upstream ends generateProject by opening the project in Xcode, which fails
-# headless; the generated project is what matters, not that exit code
-set +e
-(cd "$src" && python3 build-system/Make/Make.py --overrideXcodeVersion generateProject \
-    --configurationPath=build-system/stock-test-configuration.json \
-    --xcodeManagedCodesigning --projectIncludeRelease >>"$log" 2>&1)
-gen_rc=$?
-set -e
-workspace_path="$(find "$src" -maxdepth 3 -name '*.xcworkspace' -type d ! -name 'project.xcworkspace' | head -n 1 || true)"
-project_path="$(find "$src" -maxdepth 3 -name '*.xcodeproj' -type d | head -n 1 || true)"
-if [[ -z "$workspace_path" && -z "$project_path" ]]; then
-    echo "Project generation failed (exit $gen_rc) and produced no project file." >&2
-    fail_tail generateProject
-    exit 2
-fi
-if [[ $gen_rc -ne 0 ]]; then
-    echo "Note: generateProject exited $gen_rc after producing the project (headless 'open'); continuing."
-fi
-project_args=()
-if [[ -n "$workspace_path" ]]; then
-    project_args=(-workspace "${workspace_path#"$src"/}")
-else
-    project_args=(-project "${project_path#"$src"/}")
-fi
+# No Xcode project generation: building through the generated project adds
+# two extra full graph analyses (the generator run and xcodebuild's
+# Generate Bazel Dependencies query) on top of the same compile actions,
+# which is what pushed the cold build past the time cap. The direct Bazel
+# build below goes straight to the actions and drops a ready .ipa.
+printf 'build --jobs=6\n' >> "$src/.bazelrc"
 # no Bazel job cap: the Debug configuration below compiles without
 # whole-module optimization, which is both faster and lighter than Release
 # Xcode 27 ships the Metal compiler as a downloadable component that is not
@@ -245,25 +226,16 @@ test -s "$work/metal-smoke.air" || { fail_tail metal-smoke-empty; exit 2; }
 # Debug, not Release: this build exists only as a visual reference, and the
 # optimized configuration does not fit Codemagic's hard 120-minute cap from a
 # cold cache while the unoptimized one compiles several times faster
-echo "Building the generated project (${project_args[*]}) unsigned for arm64 devices (Debug)."
-if ! (cd "$src" && xcodebuild "${project_args[@]}" -scheme Telegram -sdk iphoneos -destination 'generic/platform=iOS' \
-    -configuration Debug -derivedDataPath "$work/dd" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >>"$log" 2>&1); then fail_tail xcodebuild; exit 2; fi
+echo 'Building pristine upstream Telegram directly with Bazel (Debug).'
+if ! (cd "$src" && python3 build-system/Make/Make.py --overrideXcodeVersion build \
+    --configurationPath=build-system/stock-test-configuration.json \
+    --xcodeManagedCodesigning \
+    --buildNumber=10000 --configuration=debug_arm64 >>"$log" 2>&1); then fail_tail bazel-build; exit 2; fi
 
-app_path="$(find "$work/dd/Build/Products/Debug-iphoneos" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
-if [[ -z "$app_path" ]]; then
-    # in Bazel-integration mode the bundle lands deep in the bazel-out farm
-    # inside DerivedData rather than at the Products top level
-    app_path="$(find "$work/dd" -name 'Telegram.app' -type d 2>/dev/null | head -n 1 || true)"
-fi
-if [[ -z "$app_path" ]]; then
-    app_path="$(find "$src/bazel-bin/Telegram" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n 1 || true)"
-fi
-[[ -n "$app_path" && -d "$app_path" ]] || { fail_tail app-missing; exit 2; }
-mkdir -p "$work/Payload"
-cp -R "$app_path" "$work/Payload/"
+built_ipa="$src/bazel-bin/Telegram/Telegram.ipa"
+test -s "$built_ipa" || { fail_tail ipa-missing; exit 2; }
 ipa="$work/VisualGram-Exteria.ipa"
-(cd "$work" && zip -qry "$ipa" Payload)
+cp "$built_ipa" "$ipa"
 test -s "$ipa"
 # never ship an empty shell: the bundle and its executable must be inside
 if ! python3 -B - "$ipa" <<'PY' >>"$log" 2>&1

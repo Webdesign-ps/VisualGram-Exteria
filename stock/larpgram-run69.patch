@@ -1,0 +1,55 @@
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index a5d99eb..9d9c57e 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -906,7 +906,7 @@ static NSString *ExteriaListingGramPrice(long long nanos);
+         CGFloat limit = h - safeBottom - _keyboardHeight - 150;
+         y = MIN(MAX(y, safeTop + 120), MAX(safeTop + 120, limit - cardSize.height));
+         _previewCard.frame = CGRectMake(floor((w - cardSize.width) / 2), y, cardSize.width, cardSize.height);
+-        if (_previewRibbon) _previewRibbon.frame = CGRectMake(_previewCard.frame.origin.x, y - 10, cardSize.width + 10, cardSize.height + 10);
++        if (_previewRibbon) _previewRibbon.frame = CGRectMake(0, 0, cardSize.width, cardSize.height);
+         if (_publicButton) _publicButton.frame = CGRectMake(floor((w - 236) / 2), CGRectGetMaxY(_previewCard.frame) + 24, 26, 26);
+         if (_publicLabel) _publicLabel.frame = CGRectMake(floor((w - 236) / 2) + 36, CGRectGetMaxY(_previewCard.frame) + 27, 200, 22);
+     }
+diff --git a/app/features/profile/exteria_profile_gifts_view.m b/app/features/profile/exteria_profile_gifts_view.m
+index 62f4eaf..61b7237 100644
+--- a/app/features/profile/exteria_profile_gifts_view.m
++++ b/app/features/profile/exteria_profile_gifts_view.m
+@@ -58,6 +58,11 @@ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+         [self addSubview:_glows[i]];
+         _pictures[i] = [[UIImageView alloc] init];
+         _pictures[i].contentMode = UIViewContentModeScaleAspectFit;
++        /* the picture view itself carries a tinted disc as a fallback: it is
++           the one view in the slot that demonstrably renders, so the bubble
++           can never vanish even if the separate glow layer misbehaves */
++        _pictures[i].layer.cornerRadius = GIFT_SIDE / 2;
++        _pictures[i].clipsToBounds = YES;
+         _pictures[i].hidden = YES;
+         [self addSubview:_pictures[i]];
+     }
+@@ -100,7 +105,7 @@ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+         CGFloat tr = ((tint >> 16) & 0xff) / 255.0, tg = ((tint >> 8) & 0xff) / 255.0, tb = (tint & 0xff) / 255.0;
+         _glows[slot].backgroundColor = [UIColor colorWithRed:MIN(1, tr + (1 - tr) * 0.30) green:MIN(1, tg + (1 - tg) * 0.30) blue:MIN(1, tb + (1 - tb) * 0.30) alpha:0.88];
+     } else _glows[slot].backgroundColor = [UIColor colorWithRed:0.48 green:0.62 blue:0.92 alpha:0.88];
+-    NSLog(@"exteria: glowdisc slot %lu tint %08x", (unsigned long)slot, tint);
++    _pictures[slot].backgroundColor = _glows[slot].backgroundColor;
+     _pictures[slot].hidden = NO;
+     _pictures[slot].image = nil;
+     ExteriaMedia *sticker = gift.sticker;
+@@ -128,7 +133,6 @@ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+             if (token != _token) return;
+             _pictures[slot].image = image;
+             _glows[slot].hidden = !glows;
+-            NSLog(@"exteria: glowdisc loaded slot %lu image %@ glowHidden=%d glowFrame=%@", (unsigned long)slot, NSStringFromCGSize(image.size), _glows[slot].hidden, NSStringFromCGRect(_glows[slot].frame));
+         });
+     }];
+ }
+@@ -224,7 +228,7 @@ static const CGPoint ExteriaGiftSlots[SLOT_COUNT] = {
+            loads and layouts happened in */
+         BOOL showGlow = !_pictures[i].hidden && _pictures[i].image;
+         _glows[i].hidden = !showGlow;
+-        if (showGlow) NSLog(@"exteria: glowdisc layout slot %lu frame=%@ hidden=%d", (unsigned long)i, NSStringFromCGRect(_glows[i].frame), _glows[i].hidden);
++        if (showGlow) _glows[i].alpha = 1;
+     }
+     [self startOrbit];
+ }

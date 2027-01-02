@@ -1,0 +1,269 @@
+diff --git a/app/features/chats/exteria_chat_controller.m b/app/features/chats/exteria_chat_controller.m
+index 8ca21bf..f0ed62a 100644
+--- a/app/features/chats/exteria_chat_controller.m
++++ b/app/features/chats/exteria_chat_controller.m
+@@ -4502,6 +4502,13 @@ static int ExteriaCompareMessageOrder(const void *first, const void *second) {
+     for (NSUInteger i = 0; i < count; ++i) {
+         NSUInteger at = order[i].index;
+         ExteriaMessage *message = at < serverCount ? [server objectAtIndex:at] : [local objectAtIndex:at - serverCount];
++        /* a synced fake-gift transport message is never shown as text: on the
++           receiving side it becomes a fake gift in the local store instead */
++        NSDictionary *syncPayload = nil;
++        if (ExteriaFakeGiftSyncEnabled(_session) && LarpFakeGiftSyncParse(message.text, &syncPayload)) {
++            if (!message.outgoing && _dialog.kind == EXTERIA_DIALOG_USER) ExteriaFakeImportSyncedGift(_session, _media, _dialog.peerId, syncPayload);
++            continue;
++        }
+         /* a message of someone else whose text a filter of the person matches is not shown */
+         if (message.messageId > 0 && !message.outgoing && (ExteriaAyuHidesText(message.text) || ExteriaPluginsHidesMessage(message, _dialog.peerId))) continue;
+         [sorted addObject:message];
+diff --git a/app/features/gifts/exteria_gift_detail_controller.m b/app/features/gifts/exteria_gift_detail_controller.m
+index 8baaf20..a5d99eb 100644
+--- a/app/features/gifts/exteria_gift_detail_controller.m
++++ b/app/features/gifts/exteria_gift_detail_controller.m
+@@ -1920,7 +1920,7 @@ static UILabel *LarpFindLabelByText(UIView *view, NSString *text) {
+     sheet.confirm = ^BOOL(BOOL payStars, NSString *note, BOOL hideName, NSData *animation, NSData *poster, NSData *symbolPNG) {
+         ExteriaGiftDetailController *me = weak.target;
+         if (!me) return NO;
+-        return ExteriaFakeBuyAndSendListing(me.session, me->_saved.gift, animation, poster, symbolPNG, me->_folderDialog ? me->_folderDialog.peerId : [ExteriaSession accountIdInDirectory:me.session.directory], note, hideName, payStars);
++        return ExteriaFakeBuyAndSendListing(me.session, me->_saved.gift, animation, poster, symbolPNG, me->_folderDialog ?: [ExteriaDialog savedMessagesOfUserId:[ExteriaSession accountIdInDirectory:me.session.directory]], note, hideName, payStars);
+     };
+     sheet.finished = ^{ [(ExteriaGiftDetailController *)weak.target finishWithError:nil leave:YES]; };
+     /* the reference flow previews the gift full-screen after Buy, with the
+diff --git a/app/features/settings/exteria_visual_gram.h b/app/features/settings/exteria_visual_gram.h
+index 2b98963..bb52577 100644
+--- a/app/features/settings/exteria_visual_gram.h
++++ b/app/features/settings/exteria_visual_gram.h
+@@ -52,7 +52,7 @@ BOOL ExteriaFakeBuyCollectible(ExteriaSession *session, ExteriaStarGift *gift, N
+ /* buy a resale listing inside the app: charge fake Stars when priced in Stars, otherwise fake Gram */
+ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG);
+ /* buy a listing and send it to peer in one step; payStars NO charges fake Gram */
+-BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, long long peerId, NSString *note, BOOL hideName, BOOL payStars);
++BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, ExteriaDialog *dialog, NSString *note, BOOL hideName, BOOL payStars);
+ /* a local gift bought for the own profile (recipient is the account itself) */
+ BOOL ExteriaFakeGiftIsSelfPurchase(ExteriaStarGift *gift);
+ BOOL ExteriaFakeGiftIsWorn(ExteriaStarGift *gift);
+@@ -74,6 +74,12 @@ NSArray *ExteriaFakeSavedGiftsForDialog(ExteriaDialog *owner);
+ id ExteriaFakeSavedGiftWithRecordId(NSString *identifier, BOOL asRecipient);
+ /* local sent gifts for the chat of dialog (newest first), as ExteriaSavedGift values, main thread only */
+ NSArray *ExteriaFakeChatGiftsForDialog(ExteriaDialog *owner);
++/* fake-gift sync between LarpGram accounts: a sent fake gift is also delivered
++   to the recipient as a coded text message their client turns back into a
++   local fake gift; needs both the gifts mode and the sync switch on */
++BOOL ExteriaFakeGiftSyncEnabled(ExteriaSession *session);
++BOOL LarpFakeGiftSyncParse(NSString *text, NSDictionary **payloadOut);
++void ExteriaFakeImportSyncedGift(ExteriaSession *session, ExteriaMediaCache *media, long long fromPeerId, NSDictionary *payload);
+ /* tinted pattern symbol of a local gift, decoded from its stored PNG */
+ UIImage *ExteriaFakeGiftSymbol(ExteriaStarGift *gift);
+ /* upgrade a saved local gift to a unique collectible: variant dictionaries carry
+diff --git a/app/features/settings/exteria_visual_gram.m b/app/features/settings/exteria_visual_gram.m
+index af2a378..d2196d7 100644
+--- a/app/features/settings/exteria_visual_gram.m
++++ b/app/features/settings/exteria_visual_gram.m
+@@ -139,11 +139,14 @@ static BOOL VGWriteFile(NSString *path, NSUInteger limit, NSDictionary *root) {
+ static NSString *const VGModeGifts = @"gifts";
+ static NSString *const VGModePremium = @"premium";
+ static NSString *const VGModeStars = @"stars";
++static NSString *const VGModeGiftSync = @"giftSync";
++/* transport prefix for a synced fake gift riding inside a real text message */
++static NSString *const VGiftSyncPrefix = @"🎁 LARPGRM-GIFT v1\n";
+ 
+ static NSDictionary *VGReadModesAtDirectory(NSString *directory, long long account) {
+     NSDictionary *modes = VGReadFile(VGStorePathInDirectory(directory,account,NO,YES),4096,@{@"v":@1});
+     if (![modes[@"v"] isEqual:@1]) return nil;
+-    for (NSString *mode in @[VGModeGifts,VGModePremium,VGModeStars]) {
++    for (NSString *mode in @[VGModeGifts,VGModePremium,VGModeStars,VGModeGiftSync]) {
+         id value = modes[mode];
+         if (value && CFGetTypeID((CFTypeRef)value) != CFBooleanGetTypeID()) return nil;
+     }
+@@ -182,6 +185,11 @@ BOOL ExteriaFakeGiftsEnabledForActiveAccount(void) {
+     if (account <= 0) return NO;
+     return VGModeEnabled(VGReadModesAtDirectory(VGActiveDirectory(), account), VGModeGifts);
+ }
++BOOL ExteriaFakeGiftSyncEnabled(ExteriaSession *session) {
++    if (!session.directory.length) return NO;
++    NSDictionary *modes = VGReadModes(session,[ExteriaSession accountIdInDirectory:session.directory]);
++    return VGModeEnabled(modes,VGModeGifts) && VGModeEnabled(modes,VGModeGiftSync);
++}
+ 
+ static BOOL VGValidEvent(id candidate, NSSet *giftIDs) {
+     if (![candidate isKindOfClass:[NSDictionary class]]) return NO;
+@@ -508,6 +516,30 @@ static int32_t VGRecordTime(NSDate *date) {
+     if (seconds <= 0) return 0;
+     return seconds >= 2147483647.0 ? 2147483647 : (int32_t)seconds;
+ }
++/* deliver a just-recorded fake gift to the recipient's LarpGram as a coded
++   text message (the artwork binaries stay out; the receiver re-fetches them
++   from the catalog by id) */
++static void VGSyncSendRecord(ExteriaSession *session, ExteriaDialog *dialog, NSDictionary *record) {
++    if (!session || !dialog || dialog.saved || dialog.kind != EXTERIA_DIALOG_USER || dialog.peerId <= 0) return;
++    if (!ExteriaFakeGiftSyncEnabled(session)) return;
++    NSMutableDictionary *payload = [NSMutableDictionary dictionary];
++    for (NSString *key in @[@"id",@"catalog",@"title",@"stars",@"unique",@"center",@"edge",@"patternColor",@"hasGround",@"model",@"symbol",@"backdrop",@"modelPermille",@"patternPermille",@"backdropPermille",@"total",@"remains",@"number",@"note",@"fromName",@"fromId",@"anonymous",@"paidInGram",@"price",@"priceText"]) {
++        id value = [record objectForKey:key];
++        if (value) payload[key] = value;
++    }
++    NSDate *date = [record objectForKey:@"date"];
++    payload[@"dateTS"] = date ? @(date.timeIntervalSince1970) : @(0);
++    payload[@"v"] = @1;
++    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
++    if (!json) return;
++    NSString *text = [VGiftSyncPrefix stringByAppendingString:[json base64EncodedStringWithOptions:0]];
++    if (text.length > 4000) return;
++    long long randomId;
++    do {
++        randomId = (long long)(((uint64_t)arc4random() << 32 | arc4random()) & 0x7fffffffffffffffULL);
++    } while (!randomId);
++    [session sendText:text entities:@[] toDialog:dialog randomId:randomId replyTo:0 completion:nil];
++}
+ BOOL ExteriaFakeRecordSentGift(ExteriaSession *session, ExteriaDialog *dialog, ExteriaStarGift *gift, NSString *note,
+                                NSData *animation, NSData *poster, NSData *symbolPNG, BOOL anonymous) {
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -544,7 +576,9 @@ BOOL ExteriaFakeRecordSentGift(ExteriaSession *session, ExteriaDialog *dialog, E
+     [sent insertObject:record atIndex:0];
+     while (sent.count > VGMaxSent) [sent removeLastObject];
+     state[@"sent"] = sent;
+-    return VGWrite(session, account, state);
++    BOOL written = VGWrite(session, account, state);
++    if (written) VGSyncSendRecord(session, dialog, record);
++    return written;
+ }
+ BOOL ExteriaFakeBuyCollectible(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG) {
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -606,7 +640,8 @@ BOOL ExteriaFakeBuyListing(ExteriaSession *session, ExteriaStarGift *gift, NSDat
+     state[@"nfts"] = nfts;
+     return VGWrite(session, account, state);
+ }
+-BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, long long peerId, NSString *note, BOOL hideName, BOOL payStars) {
++BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift, NSData *animation, NSData *poster, NSData *symbolPNG, ExteriaDialog *dialog, NSString *note, BOOL hideName, BOOL payStars) {
++    long long peerId = dialog ? dialog.peerId : 0;
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+     if (!VGAccountIsActive(session, account) || !VGModeEnabled(VGReadModes(session, account), VGModeGifts)) return NO;
+     if (!gift || gift.local || !gift.unique || peerId <= 0) return NO;
+@@ -640,7 +675,9 @@ BOOL ExteriaFakeBuyAndSendListing(ExteriaSession *session, ExteriaStarGift *gift
+     [sent insertObject:record atIndex:0];
+     while (sent.count > VGMaxSent) [sent removeLastObject];
+     state[@"sent"] = sent;
+-    return VGWrite(session, account, state);
++    BOOL written = VGWrite(session, account, state);
++    if (written) VGSyncSendRecord(session, dialog, record);
++    return written;
+ }
+ BOOL ExteriaFakeGiftIsSelfPurchase(ExteriaStarGift *gift) {
+     if (!gift.local || !gift.localRecordId.length) return NO;
+@@ -1059,7 +1096,9 @@ BOOL ExteriaFakeSendOwnedNFT(ExteriaSession *session, ExteriaDialog *dialog, Ext
+     for (NSDictionary *item in state[@"nfts"] ?: @[]) if (![item[@"id"] isEqual:gift.localRecordId]) [nfts addObject:item];
+     state[@"sent"] = sent;
+     state[@"nfts"] = nfts;
+-    return VGWrite(session, account, state);
++    BOOL written = VGWrite(session, account, state);
++    if (written) VGSyncSendRecord(session, dialog, record);
++    return written;
+ }
+ BOOL ExteriaFakeSellGift(ExteriaSession *session, ExteriaStarGift *gift) {
+     long long account = [ExteriaSession accountIdInDirectory:session.directory];
+@@ -1170,6 +1209,95 @@ NSArray *ExteriaFakeChatGiftsForDialog(ExteriaDialog *owner) {
+     }
+     return gifts;
+ }
++BOOL LarpFakeGiftSyncParse(NSString *text, NSDictionary **payloadOut) {
++    if (payloadOut) *payloadOut = nil;
++    if (![text isKindOfClass:[NSString class]] || ![text hasPrefix:VGiftSyncPrefix]) return NO;
++    NSString *encoded = [[text substringFromIndex:VGiftSyncPrefix.length] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++    if (!encoded.length || encoded.length > 12000) return NO;
++    NSData *json = [[NSData alloc] initWithBase64EncodedString:encoded options:0];
++    if (!json) return NO;
++    id parsed = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
++    [json release];
++    if (![parsed isKindOfClass:[NSDictionary class]]) return NO;
++    if (![[parsed objectForKey:@"v"] isEqual:@1]) return NO;
++    if (payloadOut) *payloadOut = parsed;
++    return YES;
++}
++/* turn a synced gift payload into a local record: fetch the catalog artwork
++   by id, then store the sender's variant fields over the snapshot */
++void ExteriaFakeImportSyncedGift(ExteriaSession *session, ExteriaMediaCache *media, long long fromPeerId, NSDictionary *payload) {
++    if (!session || !media || fromPeerId <= 0 || ![payload isKindOfClass:[NSDictionary class]]) return;
++    if (![NSThread isMainThread]) {
++        dispatch_async(dispatch_get_main_queue(), ^{ ExteriaFakeImportSyncedGift(session, media, fromPeerId, payload); });
++        return;
++    }
++    if (!ExteriaFakeGiftSyncEnabled(session)) return;
++    long long account = [ExteriaSession accountIdInDirectory:session.directory];
++    if (!VGAccountIsActive(session, account)) return;
++    NSString *identifier = VGText(payload[@"id"]);
++    long long fromId = [payload[@"fromId"] longLongValue];
++    long long catalog = [payload[@"catalog"] longLongValue];
++    if (!identifier.length || identifier.length > 36 || fromId != fromPeerId || catalog < 0 || !VGIsNumber(payload[@"catalog"]) || !VGText(payload[@"title"]).length) return;
++    NSDictionary *state0 = VGRead(session, account);
++    if (!state0) return;
++    for (NSString *key in @[@"sent", @"nfts"]) {
++        for (NSDictionary *existing in state0[key] ?: @[]) {
++            if ([existing[@"id"] isEqual:identifier]) return;
++        }
++    }
++    static NSMutableSet *inflight;
++    if (!inflight) inflight = [[NSMutableSet alloc] init];
++    if ([inflight containsObject:identifier]) return;
++    [inflight addObject:identifier];
++    [session loadGiftCatalog:^(NSArray *gifts, NSString *errorName) {
++        (void)errorName;
++        ExteriaStarGift *found = nil;
++        for (ExteriaStarGift *candidate in gifts ?: @[]) {
++            if (candidate.giftId == catalog) { found = candidate; break; }
++        }
++        if (!found) { [inflight removeObject:identifier]; return; }
++        ExteriaLoadGiftArtwork(media, found, ^(NSData *animation, NSData *poster, NSData *symbolPNG) {
++            dispatch_async(dispatch_get_main_queue(), ^{
++                [inflight removeObject:identifier];
++                if (!animation.length) return;
++                NSMutableDictionary *record = VGRecordSnapshot(found, animation, poster, symbolPNG);
++                if (!record) return;
++                for (NSString *key in @[@"catalog",@"title",@"stars",@"unique",@"center",@"edge",@"patternColor",@"hasGround",@"model",@"symbol",@"backdrop",@"modelPermille",@"patternPermille",@"backdropPermille",@"total",@"remains",@"number",@"price",@"priceText",@"paidInGram"]) {
++                    id value = [payload objectForKey:key];
++                    if (value) record[key] = value;
++                }
++                record[@"id"] = identifier;
++                record[@"peer"] = @(fromPeerId);
++                record[@"fromId"] = @(fromId);
++                NSString *fromName = VGText(payload[@"fromName"]);
++                if (fromName.length) record[@"fromName"] = fromName;
++                NSString *note = VGText(payload[@"note"]);
++                if (note.length) record[@"note"] = note;
++                if ([payload[@"anonymous"] isEqual:@YES]) record[@"anonymous"] = @YES;
++                NSTimeInterval ts = [payload[@"dateTS"] doubleValue];
++                record[@"date"] = ts > 0 ? [NSDate dateWithTimeIntervalSince1970:ts] : [NSDate date];
++                NSDictionary *state = VGRead(session, account);
++                if (!state) return;
++                for (NSString *key in @[@"sent", @"nfts"]) {
++                    for (NSDictionary *existing in state[key] ?: @[]) {
++                        if ([existing[@"id"] isEqual:identifier]) return;
++                    }
++                }
++                NSMutableArray *sent = [NSMutableArray arrayWithArray:state[@"sent"] ?: @[]];
++                [sent insertObject:record atIndex:0];
++                while (sent.count > VGMaxSent) [sent removeLastObject];
++                state[@"sent"] = sent;
++                NSMutableDictionary *owned = [[record mutableCopy] autorelease];
++                [owned removeObjectForKey:@"peer"];
++                NSMutableArray *nfts = [NSMutableArray arrayWithArray:state[@"nfts"] ?: @[]];
++                [nfts insertObject:owned atIndex:0];
++                while (nfts.count > VGMaxNFTs) [nfts removeLastObject];
++                state[@"nfts"] = nfts;
++                VGWrite(session, account, state);
++            });
++        });
++    }];
++}
+ UIImage *ExteriaFakeGiftSymbol(ExteriaStarGift *gift) {
+     if (!gift.local) return nil;
+     UIImage *source = gift.localSymbol.length ? ExteriaDecodeImage(gift.localSymbol, 64) : nil;
+@@ -1645,7 +1773,8 @@ static BOOL LarpLaunchModelHasTransparentArt(CGImageRef image) {
+     NSArray *switches = @[
+         [self modeSwitch:@"Fake TG Gifts" subtitle:VGT(@"Gifts, collectibles and Gram on this device", @"Подарунки, колекційні та Gram на цьому пристрої") mode:VGModeGifts modes:modes],
+         [self modeSwitch:@"Fake TG Premium" subtitle:VGT(@"Badge, profile and wallet card customization", @"Значок, профіль і кастомізація картки гаманця") mode:VGModePremium modes:modes],
+-        [self modeSwitch:@"Fake TG Stars" subtitle:VGT(@"Stars balance display", @"Відображення балансу Stars") mode:VGModeStars modes:modes]
++        [self modeSwitch:@"Fake TG Stars" subtitle:VGT(@"Stars balance display", @"Відображення балансу Stars") mode:VGModeStars modes:modes],
++        [self modeSwitch:@"Sync fake gifts" subtitle:VGT(@"Gifts you send also arrive on the other person's LarpGram", @"Подарунки, які ти надсилаєш, також приходять на LarpGram іншої людини") mode:VGModeGiftSync modes:modes]
+     ];
+     BOOL giftsOn = VGModeEnabled(modes, VGModeGifts);
+     NSString *balance = ExteriaFakeGramBalance(_session);

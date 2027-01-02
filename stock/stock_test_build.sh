@@ -156,7 +156,10 @@ keychain="$work/stock-signing.keychain-db"
 security create-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || { fail_tail keychain-create; exit 2; }
 security set-keychain-settings -lut 21600 "$keychain" >>"$log" 2>&1 || true
 security unlock-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || { fail_tail keychain-unlock; exit 2; }
-openssl pkcs12 -export -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || { fail_tail p12-export; exit 2; }
+# the Homebrew OpenSSL first in PATH writes PKCS12 with modern PBKDF2/AES
+# algorithms that macOS `security import` rejects (MAC verification failed),
+# so export with the system OpenSSL whose defaults the importer accepts
+/usr/bin/openssl pkcs12 -export -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || openssl pkcs12 -export -legacy -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || { fail_tail p12-export; exit 2; }
 security import "$work/stock-profile.p12" -k "$keychain" -P "stocktest" -A >>"$log" 2>&1 || { fail_tail keychain-import; exit 2; }
 security list-keychains -s "$keychain" "$HOME/Library/Keychains/login.keychain-db" >>"$log" 2>&1 || security list-keychains -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
 cert_sha="$(openssl x509 -in "$work/stock-profile-cert.pem" -noout -sha1 -fingerprint | sed 's/.*=//; s/://g')"

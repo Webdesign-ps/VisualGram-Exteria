@@ -161,11 +161,20 @@ security unlock-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || { fail_tail
 # so export with the system OpenSSL whose defaults the importer accepts
 /usr/bin/openssl pkcs12 -export -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || openssl pkcs12 -export -legacy -inkey "$work/stock-profile-key.pem" -in "$work/stock-profile-cert.pem" -name "Stock Test Signing" -out "$work/stock-profile.p12" -passout pass:stocktest >>"$log" 2>&1 || { fail_tail p12-export; exit 2; }
 security import "$work/stock-profile.p12" -k "$keychain" -P "stocktest" -A >>"$log" 2>&1 || { fail_tail keychain-import; exit 2; }
-security list-keychains -s "$keychain" "$HOME/Library/Keychains/login.keychain-db" >>"$log" 2>&1 || security list-keychains -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
+# belt and suspenders: also import into the login keychain, which is always
+# on the default search list (best effort; the dedicated keychain above is
+# the primary path)
+login_kc="$HOME/Library/Keychains/login.keychain-db"
+security unlock-keychain -p "" "$login_kc" >>"$log" 2>&1 || true
+security import "$work/stock-profile.p12" -k "$login_kc" -P "stocktest" -A >>"$log" 2>&1 || true
+security list-keychains -d user -s "$keychain" "$login_kc" >>"$log" 2>&1 || security list-keychains -d user -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
+security list-keychains -d user >>"$log" 2>&1 || true
+security unlock-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || true
 cert_sha="$(openssl x509 -in "$work/stock-profile-cert.pem" -noout -sha1 -fingerprint | grep -oE '([0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2}' | head -n 1 | tr -d ':')"
 [[ ${#cert_sha} -eq 40 ]] || { echo "could not parse certificate fingerprint: '$cert_sha'" >&2; fail_tail keychain-sha; exit 2; }
 identities_out="$(security find-identity -p codesigning 2>&1)" || { fail_tail keychain-verify; exit 2; }
 printf '%s\n' "$identities_out" >>"$log"
+security find-identity -p codesigning "$keychain" >>"$log" 2>&1 || true
 printf '%s' "$identities_out" | grep -qi "$cert_sha" || { fail_tail keychain-verify; exit 2; }
 security cms -D -i "$work/stock.mobileprovision" >>"$log" 2>&1 || { fail_tail profile-verify; exit 2; }
 

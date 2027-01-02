@@ -167,10 +167,12 @@ security import "$work/stock-profile.p12" -k "$keychain" -P "stocktest" -A >>"$l
 login_kc="$HOME/Library/Keychains/login.keychain-db"
 security unlock-keychain -p "" "$login_kc" >>"$log" 2>&1 || true
 security import "$work/stock-profile.p12" -k "$login_kc" -P "stocktest" -A >>"$log" 2>&1 || true
-# find-identity only lists identities passing the code-signing policy, which
-# a self-signed cert fails on trust alone; anchor ours as a trusted root for
-# code signing in both keychains so the fingerprint shows up in the listing
-security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || { fail_tail trust-cert; exit 2; }
+# find-identity only lists identities passing the code-signing policy; the
+# codeSigning EKU above gets ours into the matching list. Anchoring it as a
+# trusted root would also pass trust evaluation, but that needs GUI
+# authorization headless machines deny, so it is best-effort only (sudo -n
+# first, then plain, never fatal — the find-identity check below decides)
+sudo -n security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || true
 security add-trusted-cert -r trustRoot -p codeSign -k "$login_kc" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || true
 security list-keychains -d user -s "$keychain" "$login_kc" >>"$log" 2>&1 || security list-keychains -d user -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
 security list-keychains -d user >>"$log" 2>&1 || true

@@ -113,7 +113,7 @@ unset vg_app_id vg_app_hash EXTERIA_API_ID EXTERIA_API_HASH
 # searched directories before any Bazel invocation can cache the glob.
 echo 'Creating the local provisioning profile the finder looks for.'
 mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
-openssl req -x509 -newkey rsa:2048 -keyout "$work/stock-profile-key.pem" -out "$work/stock-profile-cert.pem" -days 365 -nodes -subj "/CN=Stock Test Signing" >>"$log" 2>&1 || { fail_tail profile-cert; exit 2; }
+openssl req -x509 -newkey rsa:2048 -keyout "$work/stock-profile-key.pem" -out "$work/stock-profile-cert.pem" -days 365 -nodes -subj "/CN=Stock Test Signing" -addext "extendedKeyUsage=codeSigning" >>"$log" 2>&1 || { fail_tail profile-cert; exit 2; }
 openssl x509 -in "$work/stock-profile-cert.pem" -outform DER -out "$work/stock-profile-cert.der" >>"$log" 2>&1 || { fail_tail profile-cert-der; exit 2; }
 python3 -B - "$work" <<'PY' >>"$log" 2>&1 || { fail_tail profile-plist; exit 2; }
 import datetime, plistlib, sys
@@ -167,6 +167,11 @@ security import "$work/stock-profile.p12" -k "$keychain" -P "stocktest" -A >>"$l
 login_kc="$HOME/Library/Keychains/login.keychain-db"
 security unlock-keychain -p "" "$login_kc" >>"$log" 2>&1 || true
 security import "$work/stock-profile.p12" -k "$login_kc" -P "stocktest" -A >>"$log" 2>&1 || true
+# find-identity only lists identities passing the code-signing policy, which
+# a self-signed cert fails on trust alone; anchor ours as a trusted root for
+# code signing in both keychains so the fingerprint shows up in the listing
+security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || { fail_tail trust-cert; exit 2; }
+security add-trusted-cert -r trustRoot -p codeSign -k "$login_kc" "$work/stock-profile-cert.pem" >>"$log" 2>&1 || true
 security list-keychains -d user -s "$keychain" "$login_kc" >>"$log" 2>&1 || security list-keychains -d user -s "$keychain" >>"$log" 2>&1 || { fail_tail keychain-list; exit 2; }
 security list-keychains -d user >>"$log" 2>&1 || true
 security unlock-keychain -p "stocktest" "$keychain" >>"$log" 2>&1 || true
